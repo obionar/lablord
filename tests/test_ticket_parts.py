@@ -1,7 +1,10 @@
 import io
 import json
+import sqlite3
 import tempfile
+import threading
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stderr, redirect_stdout
 
 from lablord import cli, core, db, seed
@@ -113,6 +116,63 @@ class CoreRules(Base):
             core.add_ticket_part(self.con, 1, pid, 2)
         self.assertEqual(self.line(1, pid)["quantity"], inv.MAX_QUANTITY - 1)
 
+    def test_parts_touch_ticket_timestamp(self):
+        self.con.execute("UPDATE tickets SET updated_at='2000-01-01 00:00:00' WHERE id=1")
+        self.con.commit()
+        core.add_ticket_part(self.con, 1, 3, 1)
+        self.assertNotEqual(core.get_ticket(self.con, 1)["updated_at"], "2000-01-01 00:00:00")
+        self.con.execute("UPDATE tickets SET updated_at='2000-01-01 00:00:00' WHERE id=1")
+        self.con.commit()
+        core.remove_ticket_part(self.con, 1, 3)
+        self.assertNotEqual(core.get_ticket(self.con, 1)["updated_at"], "2000-01-01 00:00:00")
+
+    def test_concurrent_remove_restores_once(self):
+        barrier = threading.Barrier(2)
+
+        class SyncCursor(sqlite3.Cursor):
+            sync = False
+
+            def fetchone(self):
+                row = super().fetchone()
+                if self.sync:
+                    barrier.wait(timeout=5)
+                return row
+
+        class SyncConnection(sqlite3.Connection):
+            def execute(self, sql, parameters=()):
+                cursor = SyncCursor(self)
+                cursor.row_factory = self.row_factory
+                cursor.execute(sql, parameters)
+                # Hold both old-style reads before either write. The fixed
+                # DELETE...RETURNING path never waits here.
+                cursor.sync = sql.startswith("SELECT quantity FROM ticket_parts")
+                return cursor
+
+        real_connect = sqlite3.connect
+        outcomes = []
+
+        def remove():
+            con = db.connect(self.tmp.name)
+            try:
+                core.remove_ticket_part(con, 1, 2)
+                outcomes.append("removed")
+            except Exception as e:
+                outcomes.append(e)
+            finally:
+                con.close()
+
+        with patch("lablord.db.sqlite3.connect",
+                   side_effect=lambda path: real_connect(path, factory=SyncConnection)):
+            threads = [threading.Thread(target=remove) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(sum(result == "removed" for result in outcomes), 1, outcomes)
+        self.assertEqual(sum(isinstance(result, inv.NotFound) for result in outcomes), 1, outcomes)
+        self.assertEqual(self.stock(2), 180)
+
     def test_unknown_part_and_ticket(self):
         with self.assertRaises(inv.NotFound):
             core.add_ticket_part(self.con, 1, 999, 1)
@@ -178,6 +238,11 @@ class Web(Base):
                                            headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("Only 0 in stock", body)
+        self.assertIsNone(self.line(1, 4))
+        status, _, body = self.client.post("/tickets/1/parts", {"part_id": "4", "qty": "1"})
+        self.assertEqual(status, 200)
+        self.assertIn("Only 0 in stock", body)
+        self.assertNotIn("Saved.", body)
         self.assertIsNone(self.line(1, 4))
 
     def test_remove_htmx_restores(self):

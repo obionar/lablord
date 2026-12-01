@@ -198,7 +198,7 @@ def _ticket_result(con, render, tid, form, errors, notice, htmx, parts=None, rep
         kw["repair"] = repair
     if htmx:
         return Result(200, render("_ticket_form.html", **kw) + render("_notice_oob.html", notice=notice))
-    if errors:
+    if errors or (notice and notice["kind"] == "error"):
         return Result(200, render("ticket_form.html", **kw))
     return Result(303, "", {"Location": f"/tickets/{tid}?saved=1"})
 
@@ -243,7 +243,8 @@ def act_ticket_state(con, render, tid, form, htmx):
         core.set_status(con, tid, status)
     t = _ticket(con, tid)
     if t["closed"]:
-        for field in ("picked_up", "paid", "repaired"):
+        # picked_up=no can reopen the ticket; apply it last so no other choice is skipped.
+        for field in ("paid", "repaired", "picked_up"):
             val = 1 if form.get(field) in ("1", "yes", "on") else 0
             if val != t[field]:
                 core.set_toggle(con, tid, field, val)

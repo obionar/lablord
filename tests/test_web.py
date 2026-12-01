@@ -209,9 +209,20 @@ class Actions(Base):
         self.assertIn("unsaved note", r.body)
         self.assertIn("TypedBrand", r.body)
 
+    def test_state_return_applies_payment_change(self):
+        core.set_toggle(self.con, 3, "picked_up", 1)
+        web.act_ticket_state(self.con, self.render, 3,
+                             {"status": "closed", "picked_up": "0", "paid": "0", "repaired": "0"}, False)
+        t = core.get_ticket(self.con, 3)
+        self.assertEqual((t["closed"], t["picked_up"], t["paid"], t["repaired"]), (0, 0, 0, 0))
+
     def test_price_lock(self):
         r = web.act_ticket_prices(self.con, self.render, 3, {"parts": "1.00", "repair": "2.00"}, True)
         self.assertIn("ms-notice--error", r.body)
+        r = web.act_ticket_prices(self.con, self.render, 3, {"parts": "1.00", "repair": "2.00"}, False)
+        self.assertEqual(r.status, 200)
+        self.assertIn("prices are locked", r.body)
+        self.assertNotIn("Location", r.headers)
 
     def test_price_validation_preserves(self):
         r = web.act_ticket_prices(self.con, self.render, 1, {"parts": "-5", "repair": "2.00"}, True)

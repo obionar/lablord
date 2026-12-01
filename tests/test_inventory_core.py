@@ -1,6 +1,5 @@
 import json
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 
@@ -23,28 +22,6 @@ class SeedAndModel(Base):
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM components").fetchone()[0], 28)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM categories").fetchone()[0], 7)
         self.assertEqual(self.con.execute("SELECT COUNT(*) FROM locations").fetchone()[0], 6)
-
-    def test_concurrent_first_connect(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        errors = []
-
-        def open_db():
-            try:
-                con = db.connect(tmp.name)
-                con.close()
-            except Exception as e:
-                errors.append(e)
-
-        threads = [threading.Thread(target=open_db) for _ in range(4)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        self.assertEqual(errors, [])
-        con = db.connect(tmp.name)
-        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
-        con.close()
 
     def test_list_order_and_joins(self):
         rows = core.list_components(self.con)
@@ -261,11 +238,6 @@ class ExportAndSeed(Base):
         self.assertEqual(len(data["components"]), 28)
         self.assertIn("exported_at", data)
         json.dumps(data)
-
-    def test_sql_dump(self):
-        dump = core.sql_dump(self.con)
-        self.assertIn("CREATE TABLE components", dump)
-        self.assertIn("INSERT INTO", dump)
 
     def test_export_refuses_database_path(self):
         with self.assertRaises(ValueError):

@@ -114,6 +114,40 @@ class Migration(unittest.TestCase):
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertTrue({"locations", "categories", "components", "ticket_parts"} <= tables)
 
+    def test_failed_migration_rolls_back(self):
+        con = sqlite3.connect(Path(self.tmp.name) / "lablord.db")
+        con.executescript(V1_SCHEMA)
+        con.execute("INSERT INTO customers (name) VALUES ('Ada')")
+        con.execute("INSERT INTO tickets (customer_id, status) VALUES (1, 'closed')")
+        con.execute("PRAGMA user_version=1")
+        con.commit()
+        con.close()
+
+        original = db._run_script
+        calls = 0
+
+        def fail_second_step(connection, script):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("migration failed")
+            original(connection, script)
+
+        db._run_script = fail_second_step
+        try:
+            with self.assertRaisesRegex(RuntimeError, "migration failed"):
+                db.connect(self.tmp.name)
+        finally:
+            db._run_script = original
+
+        con = sqlite3.connect(Path(self.tmp.name) / "lablord.db")
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT status FROM tickets").fetchone()[0], "closed")
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertNotIn("tickets_old", tables)
+        self.assertNotIn("components", tables)
+
     def test_concurrent_first_connect(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

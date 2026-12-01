@@ -37,7 +37,7 @@ lablord [--data-dir PATH] COMMAND
   customers add    --name N [--phone --mail --location --notes]
   customers show   ID [--json]
   customers edit   ID [--name --phone --mail --location --notes]
-  customers delete ID [--cascade]
+  customers delete ID [--cascade] [--yes]
   tickets   list   [--search Q] [--status open|closed] [--picked-up] [--unpaid] [--customer ID] [--json]
   tickets   new    --customer ID [--device-type --brand --model --serial --issue]
   tickets   show   ID [--json]
@@ -46,7 +46,7 @@ lablord [--data-dir PATH] COMMAND
   tickets   parts  list TID [--json]
   tickets   parts  add TID --part ID [--qty N]
   tickets   parts  remove TID --part ID
-  tickets   delete ID
+  tickets   delete ID [--yes]
   parts     list   [--search Q] [--category C] [--location L] [--stock in|out] [--limit N] [--json]
   parts     add    --name N [--category --location --qty --value --package --notes --datasheet]
   parts     show   ID [--json]
@@ -61,7 +61,7 @@ lablord [--data-dir PATH] COMMAND
   serve     [--port 8000]       # web UI (needs the venv); loopback only
 ```
 
-Exit codes: 0 ok, 1 error (stderr), 2 usage. `--json` gives machine-readable output for scripts and agents. `--category`/`--location` accept an id, a name, or `none`.
+Exit codes: 0 ok, 1 error (stderr), 2 usage. `--json` gives machine-readable output for scripts and agents. `--category`/`--location` accept an id, a name, or `none`. Every destructive delete asks for confirmation; scripts and agents must pass `--yes`.
 
 ## State rules (enforced in the core, shared by every interface)
 

@@ -178,30 +178,28 @@ def add_ticket_part(con, tid, pid, qty=1):
             "ON CONFLICT(ticket_id, component_id) DO UPDATE SET quantity=quantity+excluded.quantity",
             (tid, pid, qty),
         )
+        con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
 
 
 def remove_ticket_part(con, tid, pid):
     _parts_editable(con, tid)
     if not inventory._valid_id(pid):
         raise inventory.NotFound(f"part {pid}")
-    row = con.execute("SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid)).fetchone()
-    if row is None:
-        raise inventory.NotFound(f"part {pid} on ticket {tid}")
     with con:
-        con.execute("DELETE FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid))
+        row = con.execute(
+            "DELETE FROM ticket_parts WHERE ticket_id=? AND component_id=? RETURNING quantity", (tid, pid)
+        ).fetchone()
+        if row is None:
+            raise inventory.NotFound(f"part {pid} on ticket {tid}")
         inventory._move_stock(con, pid, row["quantity"])
-
-
-def _like_pattern(search):
-    s = db.fold(search).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{s}%"
+        con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
 
 
 def list_customers(con, search=None, limit=None):
     sql = "SELECT * FROM customers"
     params = []
     if search:
-        p = _like_pattern(search)
+        p = db.like_pattern(search)
         sql += " WHERE ifold(name) LIKE ? ESCAPE '\\' OR ifold(phone) LIKE ? ESCAPE '\\' OR ifold(mail) LIKE ? ESCAPE '\\' OR ifold(location) LIKE ? ESCAPE '\\'"
         params += [p, p, p, p]
     sql += " ORDER BY id"
@@ -220,7 +218,7 @@ def list_tickets(con, search=None, status=None, picked_up=None, paid=None, custo
     )
     params = []
     if search:
-        p = _like_pattern(search)
+        p = db.like_pattern(search)
         sql += (
             " AND (ifold(c.name) LIKE ? ESCAPE '\\' OR ifold(t.device_type) LIKE ? ESCAPE '\\' "
             "OR ifold(t.brand) LIKE ? ESCAPE '\\' OR ifold(t.model) LIKE ? ESCAPE '\\' "

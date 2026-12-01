@@ -50,7 +50,7 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 
 ## Safety
 
-- Deleting a part/category/location requires `--yes` in non-interactive use. Confirm the exact record with `show` first.
+- Every destructive delete requires `--yes` in non-interactive use: customers, tickets, parts, categories, and locations. Confirm the exact record with `show` first; `customers delete --cascade` also deletes their repairs.
 - `export --out backup.sql` is a restorable backup of the whole merged DB (JSON export is for inspection); it refuses to overwrite the live database file.
 - `seed` refuses a non-empty database; `--force` destroys existing data. Use it only on the demo sandbox.
 

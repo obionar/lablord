@@ -64,8 +64,19 @@ class Cli(unittest.TestCase):
         _, out = self.run_cli("customers", "show", "1", "--json")
         self.assertEqual(json.loads(out)["customer"]["mail"], "x@example.test")
 
-        self.assertEqual(self.run_cli("tickets", "delete", "1")[0], 0)
-        self.assertEqual(self.run_cli("customers", "delete", "1")[0], 0)
+        self.assertEqual(self.run_cli("tickets", "delete", "1", "--yes")[0], 0)
+        self.assertEqual(self.run_cli("customers", "delete", "1", "--yes")[0], 0)
+
+    def test_repair_deletes_require_confirmation(self):
+        self.run_cli("seed")
+        self.assertEqual(self.run_cli("tickets", "delete", "1")[0], 1)
+        self.assertEqual(self.run_cli("customers", "delete", "1", "--cascade")[0], 1)
+        _, out = self.run_cli("tickets", "list", "--json")
+        self.assertEqual(len(json.loads(out)), 6)
+        self.assertEqual(self.run_cli("tickets", "delete", "1", "--yes")[0], 0)
+        self.assertEqual(self.run_cli("customers", "delete", "1", "--cascade", "--yes")[0], 0)
+        _, out = self.run_cli("tickets", "list", "--json")
+        self.assertEqual(len(json.loads(out)), 4)
 
     def test_usage_exit(self):
         with self.assertRaises(SystemExit) as cm:

@@ -95,7 +95,7 @@ def _build_parser():
     p = cust.add_parser("edit"); p.add_argument("id", type=int)
     for f in ("name", "phone", "mail", "location", "notes"):
         p.add_argument(f"--{f}")
-    p = cust.add_parser("delete"); p.add_argument("id", type=int); p.add_argument("--cascade", action="store_true")
+    p = cust.add_parser("delete"); p.add_argument("id", type=int); p.add_argument("--cascade", action="store_true"); p.add_argument("--yes", action="store_true")
 
     tick = sub.add_parser("tickets").add_subparsers(dest="action", required=True)
     p = tick.add_parser("list"); p.add_argument("--search"); p.add_argument("--status", choices=["open", "closed"])
@@ -113,7 +113,7 @@ def _build_parser():
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--status", choices=["open", "closed"]); g.add_argument("--picked-up", choices=["yes", "no"])
     g.add_argument("--paid", choices=["yes", "no"]); g.add_argument("--repaired", choices=["yes", "no"])
-    p = tick.add_parser("delete"); p.add_argument("id", type=int)
+    p = tick.add_parser("delete"); p.add_argument("id", type=int); p.add_argument("--yes", action="store_true")
     tp = tick.add_parser("parts").add_subparsers(dest="parts_action", required=True)
     p = tp.add_parser("list"); p.add_argument("id", type=int); p.add_argument("--json", action="store_true")
     p = tp.add_parser("add"); p.add_argument("id", type=int); p.add_argument("--part", type=int, required=True); p.add_argument("--qty", type=int, default=1)
@@ -205,6 +205,13 @@ def _dispatch(con, args):
             core.edit_customer(con, args.id, **fields)
             print(f"customer {args.id} updated")
         elif action == "delete":
+            customer = core.get_customer(con, args.id)
+            label = f"customer {args.id} ({customer['name']})"
+            if args.cascade:
+                count = con.execute("SELECT COUNT(*) FROM tickets WHERE customer_id=?", (args.id,)).fetchone()[0]
+                label += f" and their {count} repair(s)"
+            if not _confirm(label, args):
+                return 0
             core.delete_customer(con, args.id, cascade=args.cascade)
             print(f"customer {args.id} deleted")
     elif cmd == "tickets":
@@ -260,6 +267,10 @@ def _dispatch(con, args):
                 core.set_toggle(con, args.id, field, 1 if raw == "yes" else 0)
             print(f"ticket {args.id} updated")
         elif action == "delete":
+            ticket = core.get_ticket(con, args.id)
+            device = " ".join(filter(None, (ticket["brand"], ticket["model"]))) or "unnamed device"
+            if not _confirm(f"ticket {args.id} ({device})", args):
+                return 0
             core.delete_ticket(con, args.id)
             print(f"ticket {args.id} deleted")
     elif cmd == "parts":

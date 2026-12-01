@@ -102,11 +102,6 @@ def resolve_location(con, ref):
     return _resolve(con, "locations", ref, "Location")
 
 
-def _like(term):
-    s = db.fold(term).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{s}%"
-
-
 SEARCH_TEXT = (
     "ifold(COALESCE(c.name,'') || ' ' || COALESCE(c.value,'') || ' ' || "
     "COALESCE(c.package,'') || ' ' || COALESCE(c.notes,'') || ' ' || "
@@ -128,7 +123,7 @@ def list_components(con, search=None, category=None, location=None, stock=None, 
             raise ValidationError(f"Search is too long (max {MAX_SEARCH} characters).", "search")
         for term in search.split():
             sql += f" AND {SEARCH_TEXT} LIKE ? ESCAPE '\\'"
-            params.append(_like(term))
+            params.append(db.like_pattern(term))
     if category is not None:
         if category == "none":
             sql += " AND c.category_id IS NULL"
@@ -405,7 +400,3 @@ def export_data(con):
         "categories": rows("SELECT * FROM categories ORDER BY id"),
         "components": rows("SELECT * FROM components ORDER BY id"),
     }
-
-
-def sql_dump(con):
-    return "\n".join(con.iterdump())

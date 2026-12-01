@@ -126,6 +126,11 @@ def fold(s):
     return "".join(c for c in s if not unicodedata.combining(c))
 
 
+def like_pattern(search):
+    s = fold(search).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{s}%"
+
+
 def _run_script(con, script):
     for statement in script.split(";"):
         if statement.strip():
