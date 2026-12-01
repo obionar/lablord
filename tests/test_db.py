@@ -1,6 +1,7 @@
 import sqlite3
 import stat
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -44,7 +45,7 @@ class Migration(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def test_v1_to_v2(self):
+    def test_v1_to_v3(self):
         con = sqlite3.connect(Path(self.tmp.name) / "lablord.db")
         con.executescript(V1_SCHEMA)
         con.execute("INSERT INTO customers (name) VALUES ('Ada')")
@@ -59,7 +60,7 @@ class Migration(unittest.TestCase):
 
         con = db.connect(self.tmp.name)
         self.addCleanup(con.close)
-        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 3)
         rows = con.execute(
             "SELECT closed, picked_up, paid, repaired, parts_cents FROM tickets ORDER BY id"
         ).fetchall()
@@ -88,14 +89,52 @@ class Migration(unittest.TestCase):
         fresh = db.connect(Path(self.tmp.name) / "fresh")
         self.addCleanup(fresh.close)
 
-        self.assertEqual(
-            [tuple(r) for r in migrated.execute("PRAGMA table_info(tickets)")],
-            [tuple(r) for r in fresh.execute("PRAGMA table_info(tickets)")],
-        )
-        self.assertEqual(
-            sorted(r[1] for r in migrated.execute("PRAGMA index_list(tickets)")),
-            sorted(r[1] for r in fresh.execute("PRAGMA index_list(tickets)")),
-        )
+        def schema_map(c):
+            return {r[0]: r[1] for r in c.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL")}
+
+        self.assertEqual(schema_map(migrated), schema_map(fresh))
+
+    def test_v2_to_v3(self):
+        con = db.connect(self.tmp.name)
+        con.execute("INSERT INTO customers (name) VALUES ('Ada')")
+        con.execute("INSERT INTO tickets (customer_id, parts_cents) VALUES (1, 4500)")
+        # Strip the v3 additions back to a genuine v2 database.
+        for table in ("ticket_parts", "components", "categories", "locations"):
+            con.execute(f"DROP TABLE {table}")
+        con.execute("PRAGMA user_version=2")
+        con.commit()
+        con.close()
+
+        con = db.connect(self.tmp.name)
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(con.execute("SELECT name FROM customers").fetchone()[0], "Ada")
+        self.assertEqual(con.execute("SELECT parts_cents FROM tickets").fetchone()[0], 4500)
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.assertTrue({"locations", "categories", "components", "ticket_parts"} <= tables)
+
+    def test_concurrent_first_connect(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        errors = []
+
+        def open_db():
+            try:
+                con = db.connect(tmp.name)
+                con.close()
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=open_db) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        con = db.connect(tmp.name)
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        con.close()
 
     def test_private_permissions(self):
         root = Path(self.tmp.name) / "private"

@@ -3,10 +3,9 @@ import sqlite3
 import unicodedata
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
-SCHEMA = f"""
-BEGIN IMMEDIATE;
+_REPAIR_TABLES = """
 CREATE TABLE customers (
   id         INTEGER PRIMARY KEY,
   name       TEXT NOT NULL,
@@ -36,12 +35,53 @@ CREATE TABLE tickets (
 );
 CREATE INDEX idx_tickets_customer ON tickets(customer_id);
 CREATE INDEX idx_tickets_closed ON tickets(closed);
-PRAGMA user_version={SCHEMA_VERSION};
-COMMIT;
 """
 
-MIGRATE_1_TO_2 = f"""
-BEGIN IMMEDIATE;
+_INVENTORY_TABLES = """
+CREATE TABLE locations (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  notes      TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE categories (
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  notes      TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE components (
+  id            INTEGER PRIMARY KEY,
+  name          TEXT NOT NULL,
+  category_id   INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+  location_id   INTEGER REFERENCES locations(id) ON DELETE SET NULL,
+  quantity      INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+  value         TEXT,
+  package       TEXT,
+  notes         TEXT,
+  datasheet_url TEXT,
+  created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_components_category ON components(category_id);
+CREATE INDEX idx_components_location ON components(location_id);
+CREATE INDEX idx_components_name ON components(name COLLATE NOCASE);
+CREATE TABLE ticket_parts (
+  ticket_id    INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  component_id INTEGER NOT NULL REFERENCES components(id) ON DELETE RESTRICT,
+  quantity     INTEGER NOT NULL CHECK (quantity > 0),
+  PRIMARY KEY (ticket_id, component_id)
+);
+CREATE INDEX idx_ticket_parts_component ON ticket_parts(component_id);
+"""
+
+SCHEMA = f"""
+{_REPAIR_TABLES}
+{_INVENTORY_TABLES}
+PRAGMA user_version={SCHEMA_VERSION};
+"""
+
+MIGRATE_1_TO_2 = """
 ALTER TABLE tickets RENAME TO tickets_old;
 CREATE TABLE tickets (
   id             INTEGER PRIMARY KEY,
@@ -70,8 +110,12 @@ FROM tickets_old;
 DROP TABLE tickets_old;
 CREATE INDEX idx_tickets_customer ON tickets(customer_id);
 CREATE INDEX idx_tickets_closed ON tickets(closed);
+PRAGMA user_version=2;
+"""
+
+MIGRATE_2_TO_3 = f"""
+{_INVENTORY_TABLES}
 PRAGMA user_version={SCHEMA_VERSION};
-COMMIT;
 """
 
 
@@ -80,6 +124,12 @@ def fold(s):
         return None
     s = unicodedata.normalize("NFKD", s.casefold())
     return "".join(c for c in s if not unicodedata.combining(c))
+
+
+def _run_script(con, script):
+    for statement in script.split(";"):
+        if statement.strip():
+            con.execute(statement)
 
 
 def connect(data_dir):
@@ -93,14 +143,24 @@ def connect(data_dir):
         con.create_function("ifold", 1, fold, deterministic=True)
         # SQLite ignores ON DELETE SET NULL unless this is on per connection.
         con.execute("PRAGMA foreign_keys=ON")
+        con.execute("PRAGMA busy_timeout=5000")
         version = con.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            con.executescript(SCHEMA)
-        elif version == 1:
-            con.executescript(MIGRATE_1_TO_2)
-        elif version != SCHEMA_VERSION:
-            raise RuntimeError(f"unsupported schema version {version}")
+        if version != SCHEMA_VERSION:
+            # Two first-run processes can both see an old version; the write lock
+            # and the second version check make only one of them apply each step.
+            con.execute("BEGIN IMMEDIATE")
+            version = con.execute("PRAGMA user_version").fetchone()[0]
+            if version == 0:
+                _run_script(con, SCHEMA)
+            elif version == 1:
+                _run_script(con, MIGRATE_1_TO_2)
+                _run_script(con, MIGRATE_2_TO_3)
+            elif version == 2:
+                _run_script(con, MIGRATE_2_TO_3)
+            elif version != SCHEMA_VERSION:
+                raise RuntimeError(f"unsupported schema version {version}")
+            con.commit()
     except BaseException:
-        con.close()
+        con.close()  # rolls back any open migration transaction
         raise
     return con
