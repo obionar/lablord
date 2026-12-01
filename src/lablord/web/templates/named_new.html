@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}New {{ spec.noun }} — {{ app_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">New {{ spec.noun }}</h1>
+<section class="ms-panel">
+<div class="ms-panel__header"><h2>New {{ spec.noun }}</h2></div>
+<div class="ms-panel__body"><div id="{{ spec.noun }}-form">{% include "_named_form.html" %}</div></div>
+</section>
+{% endblock %}

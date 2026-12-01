@@ -1,0 +1,14 @@
+{% if errors %}<div class="ms-notice ms-notice--error" role="alert">Check the highlighted fields.{% if errors.form %} {{ errors.form }}{% endif %}</div>{% endif %}
+<form class="ms-form" method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="#part-form" autocomplete="off">
+<div class="ms-fields">
+<div class="ms-field"><label class="ms-label" for="name">Name</label><input id="name" name="name" value="{{ data.name }}" required maxlength="200">{% if errors.name %}<span class="ms-error">{{ errors.name }}</span>{% endif %}</div>
+<div class="ms-field"><label class="ms-label" for="category">Category</label><select id="category" name="category"><option value="">Uncategorized</option>{% for c in categories %}<option value="{{ c.id }}" {% if data.category_id|string == c.id|string %}selected{% endif %}>{{ c.name }}</option>{% endfor %}</select>{% if errors.category %}<span class="ms-error">{{ errors.category }}</span>{% endif %}</div>
+<div class="ms-field"><label class="ms-label" for="location">Location</label><select id="location" name="location"><option value="">Unplaced</option>{% for l in locations %}<option value="{{ l.id }}" {% if data.location_id|string == l.id|string %}selected{% endif %}>{{ l.name }}</option>{% endfor %}</select>{% if errors.location %}<span class="ms-error">{{ errors.location }}</span>{% endif %}</div>
+{% if not part %}<div class="ms-field"><label class="ms-label" for="quantity">Initial quantity</label><input id="quantity" name="quantity" type="number" min="0" step="1" value="{{ data.quantity or 0 }}">{% if errors.quantity %}<span class="ms-error">{{ errors.quantity }}</span>{% endif %}</div>{% endif %}
+<div class="ms-field"><label class="ms-label" for="value">Value</label><input id="value" name="value" value="{{ data.value }}" maxlength="200" placeholder="10 kΩ, 100 nF, NPN…"></div>
+<div class="ms-field"><label class="ms-label" for="package">Package</label><input id="package" name="package" value="{{ data.package }}" maxlength="200" placeholder="0805, TO-92, DIP-8…"></div>
+<div class="ms-field ms-field--full"><label class="ms-label" for="datasheet_url">Datasheet URL</label><input id="datasheet_url" name="datasheet_url" type="url" value="{{ data.datasheet_url }}" maxlength="500" placeholder="https://…">{% if errors.datasheet_url %}<span class="ms-error">{{ errors.datasheet_url }}</span>{% endif %}</div>
+<div class="ms-field ms-field--full"><label class="ms-label" for="notes">Notes</label><textarea id="notes" name="notes" class="ms-autofit" maxlength="5000">{{ data.notes }}</textarea>{% if errors.notes %}<span class="ms-error">{{ errors.notes }}</span>{% endif %}</div>
+</div>
+<div class="ms-actions"><button class="ms-button ms-button--primary" type="submit">Save</button><a class="ms-button ms-button--quiet" href="{{ back_url }}">{{ back_label }}</a></div>
+</form>

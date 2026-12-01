@@ -1,3 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Not found — {{ shop_name }}{% endblock %}
-{% block content %}<h1>Not found</h1><p class="ms-empty">No {{ message }}. <a href="/">Back to dashboard</a>.</p>{% endblock %}
+{% block title %}{{ heading or "Not found" }} — {{ shop_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">{{ heading or "Not found" }}</h1>
+<section class="ms-panel">
+<div class="ms-panel__header"><h2>{{ heading or "Not found" }}</h2></div>
+<div class="ms-panel__body">
+<p>{{ message }}</p>
+<p><a href="/">Back to dashboard</a></p>
+</div>
+</section>
+{% endblock %}

@@ -1,0 +1,7 @@
+/* App-specific layout only; reusable patterns belong upstream in Monosharp. */
+.ms-part-name { font-weight: 600; }
+.ms-part-meta { display: block; color: var(--ms-muted); font-size: 0.875em; }
+.ms-qty { font-variant-numeric: tabular-nums; font-weight: 600; }
+.ms-qty-out { color: var(--ms-muted); font-weight: 400; font-size: 0.875em; }
+.ms-row-actions { display: flex; gap: var(--ms-space-2); }
+.ms-row-actions form { margin: 0; }

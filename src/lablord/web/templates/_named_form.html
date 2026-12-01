@@ -1,0 +1,8 @@
+{% if errors %}<div class="ms-notice ms-notice--error" role="alert">Check the highlighted fields.{% if errors.form %} {{ errors.form }}{% endif %}</div>{% endif %}
+<form class="ms-form" method="post" action="{{ action }}" hx-post="{{ action }}" hx-target="{{ target }}" autocomplete="off">
+<div class="ms-fields">
+<div class="ms-field"><label class="ms-label" for="name">Name</label><input id="name" name="name" value="{{ data.name }}" required maxlength="200">{% if errors.name %}<span class="ms-error">{{ errors.name }}</span>{% endif %}</div>
+<div class="ms-field ms-field--full"><label class="ms-label" for="notes">Notes</label><textarea id="notes" name="notes" class="ms-autofit" maxlength="5000">{{ data.notes }}</textarea></div>
+</div>
+<div class="ms-actions"><button class="ms-button ms-button--primary" type="submit">Save</button><a class="ms-button ms-button--quiet" href="{{ back_url }}">{{ back_label }}</a></div>
+</form>

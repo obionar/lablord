@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 import bottle
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from .. import core, db, money
+from .. import core, db, inventory, money
 
 TEMPLATES = Path(__file__).parent / "templates"
 STATIC = Path(__file__).parent / "static"
@@ -24,8 +24,17 @@ class Result:
 
 
 def check_request(method, host, origin, sec_fetch_site):
-    host = host or ""
-    hostname = urlparse(f"//{host}").hostname
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        hostname, sep, rest = host[1:].partition("]")
+        if not sep or (rest and (not rest.startswith(":") or not rest[1:].isdigit())):
+            return "forbidden host"
+    elif host.count(":") == 1:
+        hostname, port = host.split(":", 1)
+        if not port.isdigit():
+            return "forbidden host"
+    else:
+        hostname = host
     if hostname not in LOOPBACK:
         return "forbidden host"
     if method == "POST":
@@ -33,7 +42,7 @@ def check_request(method, host, origin, sec_fetch_site):
             return "cross-site request blocked"
         if origin:
             parsed = urlparse(origin)
-            if parsed.hostname not in LOOPBACK or parsed.netloc.lower() != host.lower():
+            if parsed.hostname not in LOOPBACK or parsed.netloc.lower() != host:
                 return "cross-origin request blocked"
     return None
 
@@ -41,7 +50,7 @@ def check_request(method, host, origin, sec_fetch_site):
 def make_env(shop_name="LabLord"):
     env = Environment(loader=FileSystemLoader(str(TEMPLATES)), autoescape=select_autoescape(["html"]))
     env.filters["cents"] = money.format_cents
-    env.globals.update(shop_name=shop_name)
+    env.globals.update(shop_name=shop_name, app_name=shop_name)
     return env
 
 
@@ -278,6 +287,8 @@ def act_ticket_delete(con, render, tid, htmx):
 # --- app -------------------------------------------------------------------
 
 def create_app(data_dir, shop_name="LabLord"):
+    from . import inventory as inv
+
     app = bottle.Bottle()
     env = make_env(shop_name)
 
@@ -285,7 +296,12 @@ def create_app(data_dir, shop_name="LabLord"):
         if "active" not in kw:
             try:
                 p = bottle.request.path
-                kw["active"] = "dashboard" if p == "/" else "customers" if p.startswith("/customers") else "tickets" if p.startswith("/tickets") else ""
+                kw["active"] = "dashboard" if p == "/" else \
+                    "customers" if p.startswith("/customers") else \
+                    "tickets" if p.startswith("/tickets") else \
+                    "parts" if p.startswith("/parts") else \
+                    "categories" if p.startswith("/categories") else \
+                    "locations" if p.startswith("/locations") else ""
             except RuntimeError:
                 kw["active"] = ""
         return env.get_template(name).render(**kw)
@@ -303,8 +319,6 @@ def create_app(data_dir, shop_name="LabLord"):
 
     def apply(result):
         bottle.response.status = result.status
-        bottle.response.set_header("X-Frame-Options", "DENY")
-        bottle.response.set_header("Content-Security-Policy", "frame-ancestors 'none'")
         for k, v in result.headers.items():
             bottle.response.set_header(k, v)
         return result.body
@@ -315,6 +329,9 @@ def create_app(data_dir, shop_name="LabLord"):
         except NotFound as e:
             bottle.response.status = 404
             return render("404.html", message=str(e))
+        except inventory.ValidationError as e:
+            bottle.response.status = 400
+            return render("404.html", heading="Bad request", message=str(e))
         except OverflowError:
             bottle.response.status = 404
             return render("404.html", message="record")
@@ -326,11 +343,38 @@ def create_app(data_dir, shop_name="LabLord"):
         if err:
             bottle.abort(403, err)
 
+    @app.hook("after_request")
+    def security_headers():
+        bottle.response.set_header("X-Frame-Options", "DENY")
+        bottle.response.set_header("Content-Security-Policy", "frame-ancestors 'none'")
+
+    @app.error(400)
+    def bad_request(error):
+        bottle.response.status = 400
+        return render("404.html", heading="Bad request", message=getattr(error, "body", "Bad request."))
+
+    @app.error(404)
+    def not_found(error):
+        bottle.response.status = 404
+        return render("404.html", message="Page not found.")
+
+    @app.error(405)
+    def method_not_allowed(error):
+        bottle.response.status = 405
+        return render("404.html", heading="Method not allowed",
+                      message="That action is not allowed here.")
+
+    def _decode(values):
+        try:
+            return values.decode()
+        except UnicodeDecodeError:
+            bottle.abort(400, "Invalid character encoding.")
+
     def form():
-        return {k: bottle.request.forms.get(k) for k in bottle.request.forms}
+        return {k: v for k, v in _decode(bottle.request.forms).items()}
 
     def query():
-        return bottle.request.query
+        return _decode(bottle.request.query)
 
     @app.get("/")
     def dashboard():
@@ -428,6 +472,113 @@ def create_app(data_dir, shop_name="LabLord"):
     def ticket_delete(tid):
         with conn() as c:
             return handle(act_ticket_delete, c, render, tid, htmx())
+
+    # --- inventory routes (handlers in web/inventory.py) --------------------
+
+    @app.get("/parts/")
+    def parts():
+        q = query()
+        category = inv._ref(q.get("category"))
+        location = inv._ref(q.get("location"))
+        stock = q.get("stock", "")
+        if stock not in ("", "in", "out"):
+            bottle.abort(400, "Invalid stock filter.")
+        with conn() as c:
+            return handle(inv.page_parts, c, render, q.get("q", "").strip(), category, location, stock, inv.notice_for(q))
+
+    @app.get("/parts/new")
+    def part_new():
+        q = query()
+        category = inv._ref(q.get("category"))
+        location = inv._ref(q.get("location"))
+        with conn() as c:
+            return handle(inv.page_part_new, c, render, "" if category == "none" else category,
+                          "" if location == "none" else location)
+
+    @app.post("/parts/new")
+    def part_create():
+        with conn() as c:
+            return handle(inv.act_part_create, c, render, form(), htmx())
+
+    @app.get("/parts/<pid:int>")
+    def part(pid):
+        with conn() as c:
+            return handle(inv.page_part, c, render, pid, inv.notice_for(query()))
+
+    @app.post("/parts/<pid:int>")
+    def part_save(pid):
+        with conn() as c:
+            return handle(inv.act_part_save, c, render, pid, form(), htmx())
+
+    @app.post("/parts/<pid:int>/adjust")
+    def part_adjust(pid):
+        with conn() as c:
+            return handle(inv.act_part_adjust, c, render, pid, form(), htmx())
+
+    @app.post("/parts/<pid:int>/delete")
+    def part_delete(pid):
+        with conn() as c:
+            return handle(inv.act_part_delete, c, render, pid, htmx())
+
+    @app.get("/categories/")
+    def categories():
+        with conn() as c:
+            return handle(inv.page_named_list, "categories", c, render, inv.notice_for(query()))
+
+    @app.get("/categories/new")
+    def category_new():
+        with conn() as c:
+            return handle(inv.page_named_new, "categories", c, render)
+
+    @app.post("/categories/new")
+    def category_create():
+        with conn() as c:
+            return handle(inv.act_named_create, "categories", c, render, form(), htmx())
+
+    @app.get("/categories/<cid:int>")
+    def category(cid):
+        with conn() as c:
+            return handle(inv.page_named, "categories", c, render, cid, inv.notice_for(query()))
+
+    @app.post("/categories/<cid:int>")
+    def category_save(cid):
+        with conn() as c:
+            return handle(inv.act_named_save, "categories", c, render, cid, form(), htmx())
+
+    @app.post("/categories/<cid:int>/delete")
+    def category_delete(cid):
+        with conn() as c:
+            return handle(inv.act_named_delete, "categories", c, render, cid, htmx())
+
+    @app.get("/locations/")
+    def locations():
+        with conn() as c:
+            return handle(inv.page_named_list, "locations", c, render, inv.notice_for(query()))
+
+    @app.get("/locations/new")
+    def location_new():
+        with conn() as c:
+            return handle(inv.page_named_new, "locations", c, render)
+
+    @app.post("/locations/new")
+    def location_create():
+        with conn() as c:
+            return handle(inv.act_named_create, "locations", c, render, form(), htmx())
+
+    @app.get("/locations/<lid:int>")
+    def location(lid):
+        with conn() as c:
+            return handle(inv.page_named, "locations", c, render, lid, inv.notice_for(query()))
+
+    @app.post("/locations/<lid:int>")
+    def location_save(lid):
+        with conn() as c:
+            return handle(inv.act_named_save, "locations", c, render, lid, form(), htmx())
+
+    @app.post("/locations/<lid:int>/delete")
+    def location_delete(lid):
+        with conn() as c:
+            return handle(inv.act_named_delete, "locations", c, render, lid, htmx())
 
     @app.get("/static/<path:path>")
     def static(path):

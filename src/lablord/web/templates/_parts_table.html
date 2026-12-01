@@ -1,0 +1,12 @@
+{% if truncated %}<div class="ms-panel__body"><p class="ms-notice ms-notice--warning">Showing the first 200 — refine your search to see more.</p></div>{% endif %}
+{% if parts %}
+<div class="ms-table-wrap" tabindex="0" role="region" aria-label="Parts table, horizontally scrollable">
+<table class="ms-table ms-table--ruled">
+<caption class="ms-sr-only">Parts</caption>
+<thead><tr><th scope="col">Part</th><th scope="col">Category</th><th scope="col">Location</th><th scope="col" class="ms-numeric">Qty</th><th scope="col">Stock</th></tr></thead>
+<tbody>{% for p in parts %}{% include "_part_row.html" %}{% endfor %}</tbody>
+</table>
+</div>
+{% else %}
+<div class="ms-panel__body"><p class="ms-empty">{% if empty_message %}{{ empty_message }}{% elif has_filters %}No parts match. <a href="/">Clear filters</a>.{% else %}No parts yet. <a href="/parts/new">Add the first part</a>.{% endif %}</p></div>
+{% endif %}

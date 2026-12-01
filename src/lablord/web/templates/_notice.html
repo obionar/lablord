@@ -1,1 +1,1 @@
-{% if notice %}<div class="ms-notice ms-notice--{{ notice.kind }}">{{ notice.text }}</div>{% endif %}
+<p class="ms-notice{% if notice.kind %} ms-notice--{{ notice.kind }}{% endif %}">{{ notice.text }}</p>

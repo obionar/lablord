@@ -4,13 +4,40 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}{{ shop_name }}{% endblock %}</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/monosharp.css">
+<link rel="stylesheet" href="/static/app.css">
 <script src="/static/htmx.min.js" defer></script>
+<style>
+:root { color-scheme: light; }
+</style>
 <script>
-document.addEventListener("htmx:beforeSwap", function () { window.__active = document.activeElement && document.activeElement.id; });
-document.addEventListener("htmx:afterSwap", function () { if (window.__active) { var el = document.getElementById(window.__active); if (el) el.focus(); } });
-document.addEventListener("htmx:beforeRequest", function (e) { var f = e.detail.elt.closest("form"); if (f) { f.setAttribute("aria-busy", "true"); var b = f.querySelector("button[type=submit]"); if (b) b.disabled = true; } });
-document.addEventListener("htmx:afterRequest", function (e) { var f = e.detail.elt.closest("form"); if (f) { f.removeAttribute("aria-busy"); var b = f.querySelector("button[type=submit]"); if (b) b.disabled = false; } });
+document.addEventListener("htmx:afterSwap", function () {
+  if (!window.__active) return;
+  var el = document.getElementById(window.__active);
+  if (el) el.focus();
+  window.__active = null;
+});
+document.addEventListener("htmx:beforeRequest", function (e) {
+  window.__active = document.activeElement && document.activeElement.id;
+  var f = e.detail.elt.closest && e.detail.elt.closest("form");
+  if (!f) return;
+  f.setAttribute("aria-busy", "true");
+  f.querySelectorAll("button[type=submit]").forEach(function (b) { b.disabled = true; });
+});
+document.addEventListener("htmx:afterRequest", function (e) {
+  var f = e.detail.elt.closest && e.detail.elt.closest("form");
+  if (!f) return;
+  f.removeAttribute("aria-busy");
+  f.querySelectorAll("button[type=submit]").forEach(function (b) { b.disabled = false; });
+});
+document.addEventListener("keydown", function (e) {
+  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+  var t = e.target;
+  if (t && (t.matches("input, textarea, select") || t.isContentEditable)) return;
+  var q = document.getElementById("q");
+  if (q) { e.preventDefault(); q.focus(); }
+});
 document.addEventListener("input", function (e) {
   if (e.target.matches("textarea.ms-autofit")) { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; }
   if (e.target.id !== "parts" && e.target.id !== "repair") return;
@@ -23,15 +50,14 @@ function autofitAll() { document.querySelectorAll("textarea.ms-autofit").forEach
 document.addEventListener("DOMContentLoaded", autofitAll);
 document.addEventListener("htmx:afterSwap", autofitAll);
 </script>
-<style>
-:root { color-scheme: light; }
-</style>
 </head>
 <body>
 <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
 <symbol id="icon-home" viewBox="0 0 24 24"><path d="M3 11 12 3l9 8M5 10v10h14V10M9 20v-6h6v6"/></symbol>
 <symbol id="icon-form" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9h16M8 13h8M8 16h5"/></symbol>
 <symbol id="icon-table" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 9h18M9 4v16M15 4v16"/></symbol>
+<symbol id="icon-category" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11zM7 7h.01"/></symbol>
+<symbol id="icon-location" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9h16M9 9v11"/></symbol>
 <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
 <symbol id="icon-close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
 </svg>
@@ -43,12 +69,20 @@ document.addEventListener("htmx:afterSwap", autofitAll);
 <a href="/" {% if active == "dashboard" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-home"/></svg>Dashboard</a>
 <a href="/customers/" {% if active == "customers" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-form"/></svg>Customers</a>
 <a href="/tickets/" {% if active == "tickets" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-table"/></svg>Tickets</a>
+<a href="/parts/" {% if active == "parts" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-table"/></svg>Parts</a>
+<a href="/categories/" {% if active == "categories" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-category"/></svg>Categories</a>
+<a href="/locations/" {% if active == "locations" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-location"/></svg>Locations</a>
 </nav>
 <details class="ms-nav-shell">
 <summary class="ms-button ms-button--small ms-nav-toggle"><svg class="ms-icon ms-menu-icon" aria-hidden="true"><use href="#icon-menu"/></svg><svg class="ms-icon ms-close-icon" aria-hidden="true"><use href="#icon-close"/></svg><span class="ms-menu-open-label">Menu</span><span class="ms-menu-close-label">Close</span></summary>
 <nav class="ms-nav ms-nav--mobile" aria-label="Mobile primary">
 <span class="ms-mobile-menu__title">{{ shop_name }}</span>
-<a href="/">Dashboard</a><a href="/customers/">Customers</a><a href="/tickets/">Tickets</a>
+<a href="/" {% if active == "dashboard" %}aria-current="page"{% endif %}>Dashboard</a>
+<a href="/customers/" {% if active == "customers" %}aria-current="page"{% endif %}>Customers</a>
+<a href="/tickets/" {% if active == "tickets" %}aria-current="page"{% endif %}>Tickets</a>
+<a href="/parts/" {% if active == "parts" %}aria-current="page"{% endif %}>Parts</a>
+<a href="/categories/" {% if active == "categories" %}aria-current="page"{% endif %}>Categories</a>
+<a href="/locations/" {% if active == "locations" %}aria-current="page"{% endif %}>Locations</a>
 </nav>
 </details>
 </div>

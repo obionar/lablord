@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}New part — {{ app_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">New part</h1>
+<section class="ms-panel">
+<div class="ms-panel__header"><h2>New part</h2></div>
+<div class="ms-panel__body"><div id="part-form">{% include "_part_form.html" %}</div></div>
+</section>
+{% endblock %}

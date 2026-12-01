@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}{{ spec.plural|capitalize }} — {{ app_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">{{ spec.plural|capitalize }}</h1>
+<section class="ms-panel ms-table-window">
+<div class="ms-panel__header"><h2>{{ spec.plural|capitalize }}</h2><a class="ms-underline" href="/{{ spec.plural }}/new">New {{ spec.noun }}</a></div>
+{% if rows %}
+<div class="ms-table-wrap" tabindex="0" role="region" aria-label="{{ spec.plural|capitalize }} table, horizontally scrollable">
+<table class="ms-table ms-table--ruled ms-table--link-rows">
+<caption class="ms-sr-only">{{ spec.plural|capitalize }}</caption>
+<thead><tr><th scope="col">Name</th><th scope="col" class="ms-numeric">Parts</th></tr></thead>
+<tbody>{% for row in rows %}<tr><td><a class="ms-row-link" href="/{{ spec.plural }}/{{ row.id }}">{{ row.name }}</a></td><td class="ms-numeric">{{ row.part_count }}</td></tr>{% endfor %}</tbody>
+</table>
+</div>
+{% else %}
+<div class="ms-panel__body"><p class="ms-empty">No {{ spec.plural }} yet. <a href="/{{ spec.plural }}/new">Add one</a>.</p></div>
+{% endif %}
+</section>
+{% endblock %}

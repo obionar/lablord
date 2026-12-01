@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ part.name }} — {{ app_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">{{ part.name }}</h1>
+<section class="ms-panel">
+<div class="ms-panel__header"><h2>Stock</h2></div>
+<div class="ms-subbar"><span>{{ part.name }}{% if part.value or part.package %} <span class="ms-muted">· {{ part.value or "" }}{% if part.value and part.package %} · {% endif %}{{ part.package or "" }}</span>{% endif %}</span><span class="ms-muted">Updated {{ part.updated_at }} UTC</span></div>
+<div class="ms-panel__body">
+<p><span class="ms-qty">{{ part.quantity }}</span>{% if part.quantity == 0 %} <span class="ms-qty-out">out of stock</span>{% endif %}</p>
+<p class="ms-muted">{% if part.category_name %}<a href="/categories/{{ part.category_id }}">{{ part.category_name }}</a>{% else %}Uncategorized{% endif %} · {% if part.location_name %}<a href="/locations/{{ part.location_id }}">{{ part.location_name }}</a>{% else %}Unplaced{% endif %}{% if part.datasheet_url %} · <a href="{{ part.datasheet_url }}" rel="noopener noreferrer">Datasheet</a>{% endif %}</p>
+<form method="post" action="/parts/{{ part.id }}/adjust" class="ms-toolbar">
+<div class="ms-field"><label class="ms-label" for="delta">Adjust by</label><input id="delta" name="delta" type="number" step="1" value="1" required><span class="ms-help">Negative removes stock; zero is not allowed.</span></div>
+<button class="ms-button ms-button--primary" type="submit">Apply</button>
+<input type="hidden" name="return_to" value="/parts/{{ part.id }}">
+</form>
+</div>
+</section>
+<section class="ms-panel">
+<div class="ms-panel__header"><h2>Details</h2></div>
+<div class="ms-panel__body"><div id="part-form">{% include "_part_form.html" %}</div></div>
+</section>
+<section class="ms-section">
+<details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete part…</summary>
+<form method="post" action="/parts/{{ part.id }}/delete">
+<p>This permanently removes <strong>{{ part.name }}</strong> and its stock count.</p>
+<button class="ms-button ms-button--danger" type="submit">Delete part</button>
+</form></details>
+</section>
+{% endblock %}
