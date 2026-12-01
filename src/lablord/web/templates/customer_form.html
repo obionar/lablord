@@ -3,13 +3,14 @@
 {% block content %}
 <h1 class="ms-sr-only">{% if customer %}{{ customer.name }}{% else %}New customer{% endif %}</h1>
 <section class="ms-panel">
-<div class="ms-panel__header"><h2>{% if customer %}{{ customer.name }}{% else %}New customer{% endif %}</h2></div>
+<div class="ms-panel__header"><h2>{% if customer %}Contact details{% else %}New customer{% endif %}</h2></div>
 <div class="ms-panel__body"><div id="customer-form">{% include "_customer_form.html" %}</div></div>
 </section>
 {% if customer %}
 <section class="ms-panel ms-table-window">
-<div class="ms-panel__header"><h2>Repairs <span class="ms-muted">({{ tickets|length }}{% if truncated %}+{% endif %})</span></h2><a class="ms-underline" href="/tickets/new?customer={{ customer.id }}">New repair</a></div>
+<div class="ms-panel__header"><h2>Repairs <span class="ms-muted">({{ tickets|length }}{% if truncated %}+{% endif %})</span></h2></div>
 {% include "_tickets_table.html" %}
+<div class="ms-panel__body"><a class="ms-button ms-button--primary" href="/tickets/new?customer={{ customer.id }}">New repair</a></div>
 </section>
 <section class="ms-section">
 <details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete customer…</summary>

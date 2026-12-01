@@ -91,7 +91,9 @@ Definitions: pending repairs = open tickets; pending payments = picked-up + unpa
 
 ## Data model
 
-One SQLite file (`lablord.db`) per data dir, six tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), and `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket). Schema version tracked via `PRAGMA user_version` (v3; v1/v2 repair DBs migrate automatically); foreign keys enforced per connection.
+One SQLite file (`lablord.db`) per data dir, six tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), and `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket). Schema version tracked via `PRAGMA user_version` (v4; older repair DBs migrate automatically); foreign keys enforced per connection.
+
+The v4 migration prevents IDs from being reused going forward. It cannot recover IDs already deleted before migration, so close old tabs and discard old record links before upgrading.
 
 ## Demo / dev sandbox
 
@@ -99,7 +101,7 @@ One SQLite file (`lablord.db`) per data dir, six tables: `customers`, `tickets` 
 
 ## Backup
 
-Use `lablord export --out backup.sql` for a restorable backup of the whole merged database; the SQL dump includes the schema version. The JSON export covers all six tables and is for inspection. Export refuses to overwrite the live database file. Restore into a fresh data dir with:
+Use `lablord export --out backup.sql` for a restorable backup of the whole merged database; the SQL dump includes the schema version. SQL export refuses text containing a zero byte, which SQLite's dump would truncate. The JSON export covers all six tables and is for inspection. Export refuses to overwrite the live database file. Restore into a fresh data dir with:
 
 ```bash
 mkdir -p /path/to/restore
@@ -116,7 +118,9 @@ python3 -m venv .venv
 .venv/bin/python bin/lablord --data-dir demo serve   # http://127.0.0.1:8000
 ```
 
-Server-rendered pages (dashboard, customers, tickets, parts, categories, locations) with htmx live search and inline updates; every form also works without JavaScript. The ticket page has a Parts-used window: add parts from stock (grouped by category, stock shown), remove them to return stock. The web layer is a thin adapter over the same core rules as the CLI. Binds 127.0.0.1 only; Host + Origin/CSRF guards; framing headers on every response; UTF-8 form handling; no telemetry.
+Server-rendered pages (dashboard, customers, tickets, parts, categories, locations) with htmx live search and inline updates; every form also works without JavaScript. The ticket page separates repair details, status/payments, and repair report/parts-used into sharp panels; part actions preserve drafts elsewhere and a print summary uses saved values only. The web layer is a thin adapter over the same core rules as the CLI. Binds 127.0.0.1 only; Host + Origin/CSRF guards; framing headers on every response; UTF-8 form handling; no telemetry.
+
+Start a repair from the dashboard or a customer record. Search the repair list by ticket number (`#123`), customer, device, or serial, or use the Open, Awaiting pickup, and Picked up unpaid views. On a ticket, use the status, payment, and pickup dropdowns to record the handoff. Save prices, repair details, and the repair report separately. The print summary uses saved values only.
 
 ## Deploy (self-host)
 

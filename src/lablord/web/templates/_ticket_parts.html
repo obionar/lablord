@@ -1,39 +1,41 @@
-<section class="ms-panel">
-<div class="ms-panel__header"><h2>Parts used</h2></div>
-<div class="ms-panel__body">
+{% from "_repair_feedback.html" import feedback with context %}
+<section id="repair-parts" class="repair-column-secondary" aria-labelledby="repair-parts-title">
+<h3 id="repair-parts-title">Parts used</h3>
+<input type="hidden" name="parts_snapshot" value="1">
 {% if parts_used %}
-<table class="ms-table">
-<thead><tr><th>Part</th><th>Value</th><th>Package</th><th class="ms-numeric">Qty</th><th></th></tr></thead>
+<div class="ms-table-wrap" tabindex="0" role="region" aria-label="Parts used">
+<table class="ms-table repair-parts-table">
+<thead><tr><th scope="col">Part</th><th scope="col" class="ms-numeric">Qty</th>{% if not locked %}<th scope="col" class="ms-sr-only">Actions</th>{% endif %}</tr></thead>
 <tbody>
 {% for p in parts_used %}
 <tr>
-<td><a href="/parts/{{ p.component_id }}">{{ p.name }}</a></td>
-<td>{{ p.value or '' }}</td>
-<td>{{ p.package or '' }}</td>
+<td><input type="hidden" name="part_qty_{{ p.component_id }}" value="{{ p.quantity }}"><a href="/parts/{{ p.component_id }}">{{ p.name }}</a>{% if p.value or p.package %}<span class="ms-part-meta">{{ [p.value, p.package]|select|join(' · ') }}</span>{% endif %}</td>
 <td class="ms-numeric">{{ p.quantity }}</td>
-<td><form class="ms-no-print" method="post" action="/tickets/{{ ticket.id }}/parts/{{ p.component_id }}/delete" hx-post="/tickets/{{ ticket.id }}/parts/{{ p.component_id }}/delete" hx-target="#ticket-form" hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea"><button class="ms-button ms-button--quiet ms-button--small" type="submit" {% if locked %}disabled{% endif %}>Remove</button></form></td>
+{% if not locked %}<td><button class="ms-button ms-button--quiet" type="submit" name="action" value="remove-part:{{ p.component_id }}" aria-label="Remove {{ p.name }}">Remove</button></td>{% endif %}
 </tr>
 {% endfor %}
 </tbody>
 </table>
-{% else %}<p class="ms-empty">No parts used yet. Add one below.</p>{% endif %}
-<form class="ms-form ms-no-print" method="post" action="/tickets/{{ ticket.id }}/parts" hx-post="/tickets/{{ ticket.id }}/parts" hx-target="#ticket-form" hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea">
-<fieldset {% if locked %}disabled{% endif %}>
-<div class="ms-cluster ms-cluster--end">
+</div>
+{% else %}<p class="ms-muted">No parts used yet.</p>{% endif %}
+{% if not locked %}
+<div class="ms-field js-picker" hidden><label class="ms-label" for="part-search">Search by name, value or package</label><input id="part-search" type="search" data-filter-select="part_id" autocomplete="off"></div>
+<div class="ms-cluster ms-cluster--end repair-part-inputs">
 <div class="ms-field"><label class="ms-label" for="part_id">Part</label>
-<select id="part_id" name="part_id" required>
-<option value="">choose…</option>
+<select id="part_id" name="part_id">
+<option value="">Choose a part…</option>
 {% for cat, rows in parts_catalog|groupby("category_name") %}
 <optgroup label="{{ cat }}">
-{% for p in rows %}<option value="{{ p.id }}">{{ p.name }}{% if p.value %} — {{ p.value }}{% endif %}{% if p.package %} — {{ p.package }}{% endif %} ({{ p.quantity }} in stock)</option>{% endfor %}
+{% for p in rows %}<option value="{{ p.id }}" {% if selected_part == p.id|string %}selected{% endif %}>{{ [p.name, p.value, p.package, p.location_name]|select|join(' · ') }} ({{ p.quantity }} in stock)</option>{% endfor %}
 </optgroup>
 {% endfor %}
 </select></div>
-<div class="ms-field"><label class="ms-label" for="qty">Qty</label><input id="qty" name="qty" type="number" min="1" step="1" value="1" size="6"></div>
-<button class="ms-button ms-button--primary ms-button--small" type="submit">Add part</button>
+<div class="ms-field"><label class="ms-label" for="qty">Quantity</label><input id="qty" name="qty" type="number" min="1" step="1" value="{{ part_qty }}"></div>
+<button id="add-repair-part" class="ms-button" type="submit" name="action" value="add-part">Add part</button>
 </div>
-{% if locked %}<p class="ms-notice ms-notice--warning">Locked: closed and paid. Reopen to edit.</p>{% endif %}
-</fieldset>
-</form>
-</div>
+{% else %}<p class="ms-help">Parts are locked while closed and paid. Reopen to edit.</p>
+{% if selected_part %}<input type="hidden" name="part_id" value="{{ selected_part }}">{% endif %}
+{% if part_qty != '1' %}<input type="hidden" name="qty" value="{{ part_qty }}">{% endif %}
+{% endif %}
+{{ feedback("parts") }}
 </section>

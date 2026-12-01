@@ -2,13 +2,13 @@
 
 Prerequisites:
   .venv/bin/pip install playwright
-  ./bin/lablord --data-dir demo seed --force
-  .venv/bin/python bin/lablord --data-dir demo serve &
-  CHROME=/path/to/chromium .venv/bin/python tests/browser_check.py
+  scratch=$(mktemp -d)
+  ./bin/lablord --data-dir "$scratch" seed
+  .venv/bin/python bin/lablord --data-dir "$scratch" serve &
+  SHOTS="$scratch/shots" CHROME=/path/to/chromium .venv/bin/python tests/browser_check.py
 
-The script mutates the demo DB (it creates, edits, and deletes records), so
-always start from a freshly seeded demo directory. Screenshots go to
-demo/shots/ (gitignored) unless SHOTS is set.
+Use a new scratch directory every run. Forced reseeding does not reset IDs,
+and this script uses fixture IDs and mutates records. Stop the server after testing.
 """
 import os
 import re
@@ -75,6 +75,9 @@ def main():
         page.goto(BASE + "/parts/")
         expect(page).to_have_title(re.compile("Parts — LabLord"))
         expect(rows(page)).to_have_count(28)
+        assert page.locator("#parts-results").evaluate(
+            "(panel) => panel.getBoundingClientRect().top > panel.previousElementSibling.getBoundingClientRect().bottom"
+        )
         assert page.locator("table caption").inner_text() == "Parts"
         assert page.locator("th[scope=col]").count() == 5
         assert page.locator("input:not([type=hidden])").evaluate_all(
@@ -105,7 +108,13 @@ def main():
         page.select_option("#stock", label="Out of stock")
         expect(rows(page)).to_have_count(1)
         expect(page.locator("#parts-results")).to_contain_text("1 MΩ resistor")
-        page.get_by_role("link", name="Clear").click()
+        page.locator("#part-4 button[value='1']").click()
+        expect(rows(page)).to_have_count(0)
+        expect(page.locator("#part-4")).to_have_count(0)
+        page.goto(BASE + "/parts/4")
+        page.fill("#delta", "-1")
+        page.get_by_role("button", name="Apply").click()
+        page.goto(BASE + "/parts/")
         expect(rows(page)).to_have_count(28)
 
         page.locator("#part-1 button[value='1']").click()
@@ -159,10 +168,20 @@ def main():
         # Tickets: badges, totals, filters, live search.
         page.get_by_role("link", name="Tickets").first.click()
         expect(page).to_have_title(re.compile("Tickets — LabLord"))
+        expect(page.locator("#tickets-results th")).to_have_text(
+            ["ID", "Brand", "Model", "Device type", "Customer", "Status"]
+        )
+        assert page.locator("#tickets-results").evaluate(
+            "(panel) => panel.getBoundingClientRect().top > panel.previousElementSibling.getBoundingClientRect().bottom"
+        )
         expect(page.locator("#tickets-results tbody tr")).to_have_count(6)
         expect(page.locator("#tickets-results .ms-badge")).not_to_have_count(0)
-        expect(page.locator("#tickets-results tbody tr", has_text="P2")).to_contain_text("105.00")
+        expect(page.locator("#tickets-results tbody tr", has_text="P2").locator(".ticket-status")).to_have_text("Payment due")
         expect(page.locator("#tickets-status")).to_have_text("Tickets shown: 6.")
+        positions = page.locator(".ticket-filters").evaluate(
+            "(form) => [...form.querySelectorAll('input[type=search], select')].map(e => e.getBoundingClientRect().top)"
+        )
+        assert max(positions) - min(positions) < 3
         page.select_option("#status", label="Closed")
         expect(page.locator("#tickets-results tbody tr")).to_have_count(4)
         page.select_option("#status", label="Any status")
@@ -178,15 +197,38 @@ def main():
 
         # Ticket 1: parts-used window consumes and restores stock.
         page.locator("#tickets-results tbody tr", has_text="X1").get_by_role("link").first.click()
-        expect(page).to_have_url(re.compile(r"/tickets/1$"))
-        expect(page.locator(".ms-subbar")).to_contain_text("Created ")
-        expect(page.locator(".ms-subbar")).to_contain_text("Updated ")
-        parts_panel = page.locator("section", has=page.locator("h2", has_text="Parts used"))
+        expect(page).to_have_url(re.compile(r"/tickets/1(?:\?.*)?$"))
+        expect(page.locator("#repair-work > section").first.get_by_role("heading")).to_have_text("Repair details")
+        expect(page.locator("#repair-work > section").nth(1).get_by_role("heading")).to_have_text("Status and payments")
+        expect(page.locator("#repair-work > section").nth(2).locator(".ms-panel__header")).to_have_text("Repair report and parts used")
+        expect(page.locator("#repair-details #repair_report")).to_have_count(0)
+        expect(page.locator("#repair-meta")).to_contain_text("Updated")
+        page.fill("#repair_report", "Unsaved report draft")
+        page.fill("#brand", "Acme draft")
+        page.fill("#parts", "45.50")
+        page.get_by_role("button", name="Save repair details").click()
+        expect(page.locator("#notice")).to_contain_text("Repair details saved.")
+        expect(page.locator("#repair-details .ms-notice")).to_be_visible()
+        expect(page.locator("#repair_report")).to_have_value("Unsaved report draft")
+        expect(page.locator("#parts")).to_have_value("45.50")
+        parts_panel = page.locator("#repair-parts")
         expect(parts_panel.locator("tbody tr")).to_have_count(2)
+        page.fill("#part-search", "100 nf 0603")
+        expect(page.locator("#part_id option[value='1']")).to_have_attribute("hidden", "")
         page.select_option("#part_id", value="6")
+        qty = page.locator("#qty")
+        qty.fill("")
+        qty.press_sequentially("1e")
+        page.get_by_role("button", name="Add part").click()
+        expect(page.locator("#notice")).to_contain_text("Quantity must be a whole number.")
+        expect(parts_panel.locator("tbody tr")).to_have_count(2)
+        qty.fill("1")
         page.get_by_role("button", name="Add part").click()
         expect(page.locator("#notice")).to_contain_text("Part added.")
         expect(parts_panel.locator("tbody tr")).to_have_count(3)
+        expect(page.locator("#repair_report")).to_have_value("Unsaved report draft")
+        page.get_by_role("button", name="Save report").click()
+        expect(page.locator("#notice")).to_contain_text("Repair report saved.")
         page.goto(BASE + "/parts/6")
         expect(page.locator(".ms-qty").first).to_have_text("139")
         page.goto(BASE + "/tickets/1")
@@ -198,6 +240,9 @@ def main():
 
         # New repair: create, close, repair, delete.
         page.goto(BASE + "/tickets/new")
+        expect(page.locator("#ticket-form > .ms-panel > .ms-panel__header")).to_have_text("New repair")
+        page.fill("#customer-search", "5550101")
+        expect(page.locator("#customer option[value='2']")).to_have_attribute("hidden", "")
         page.select_option("#customer", value="1")
         page.fill("#device_type", "laptop")
         page.fill("#brand", "Browser")
@@ -206,15 +251,14 @@ def main():
         page.get_by_role("button", name="Create repair").click()
         expect(page).to_have_url(re.compile(r"/tickets/\d+(\?.*)?$"))
         tid = int(page.url.split("?")[0].rsplit("/", 1)[1])
-        expect(page.locator("h2").first).to_have_text(f"Ticket {tid}")
-        page.select_option("#status", label="closed")
-        page.get_by_role("button", name="Apply state").click()
-        expect(page.locator("#notice")).to_contain_text("State updated.")
-        expect(page.locator("#picked_up")).to_be_enabled()
-        page.select_option("#repaired", label="yes")
-        page.get_by_role("button", name="Apply state").click()
-        expect(page.locator("#notice")).to_contain_text("State updated.")
-        page.get_by_text("Delete ticket…").click()
+        expect(page.locator("#repair-meta")).to_contain_text(f"#{tid}")
+        page.select_option("#repair-state", label="Closed · repaired")
+        page.select_option("#repair-pickup", label="Picked up")
+        page.select_option("#repair-payment", label="Paid")
+        page.get_by_role("button", name="Save status").click()
+        expect(page.locator("#notice")).to_contain_text("Status saved.")
+        expect(page.locator("#parts")).to_have_attribute("readonly", "")
+        page.get_by_text("Delete repair…").click()
         page.get_by_role("button", name="Confirm delete").click()
         expect(page).to_have_url(re.compile(r"/tickets/$"))
         expect(page.locator("#tickets-results tbody tr")).to_have_count(6)
@@ -222,7 +266,9 @@ def main():
         # Print: chrome and action controls disappear.
         page.goto(BASE + "/tickets/1")
         page.emulate_media(media="print")
-        assert page.locator(".ms-no-print").first.is_hidden()
+        assert page.locator(".repair-screen").is_hidden()
+        expect(page.locator(".repair-print")).to_be_visible()
+        expect(page.locator(".repair-print")).to_contain_text("Ada Lovelace")
         assert page.locator(".ms-header").is_hidden()
         page.emulate_media(media="screen")
 
@@ -233,7 +279,7 @@ def main():
         expect(page.locator("#customers-results tbody tr")).to_have_count(1)
         expect(page.locator("#customers-status")).to_have_text("Customers shown: 1.")
         page.get_by_role("link", name="Ada Lovelace").click()
-        expect(page.locator("h2").first).to_have_text("Ada Lovelace")
+        expect(page.locator("h1").first).to_have_text("Ada Lovelace")
         expect(page.locator("tbody tr")).to_have_count(2)
         page.get_by_role("link", name="Customers").first.click()
         page.get_by_role("link", name="New customer").click()
@@ -289,10 +335,18 @@ def main():
         expect(page.locator(".ms-nav--mobile")).to_be_visible()
         expect(page.locator(".ms-nav--mobile a")).to_have_count(6)
         page.screenshot(path=str(SHOTS / "mobile.png"), full_page=True)
+        page.goto(BASE + "/tickets/1")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.goto(BASE + "/tickets/new")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.goto(BASE + "/tickets/")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
         # 200% zoom equivalent: 640px layout width at desktop height.
         page.set_viewport_size({"width": 640, "height": 450})
         page.goto(BASE + "/")
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.goto(BASE + "/tickets/1")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
         # No-JS: search, adjust, and ticket parts all work as plain forms.
@@ -311,13 +365,20 @@ def main():
         plain.locator("#part-15 button[value='-1']").click()
         expect(plain.locator("#part-15 .ms-qty")).to_have_text("185")
         plain.goto(BASE + "/tickets/1")
+        plain.fill("#repair_report", "No-JavaScript draft")
+        plain.fill("#parts", "25.50")
+        plain.get_by_role("button", name="Save repair details").click()
+        expect(plain.locator("#repair_report")).to_have_value("No-JavaScript draft")
+        expect(plain.locator("#parts")).to_have_value("25.50")
+        plain.fill("#parts", "0.00")
         plain.select_option("#part_id", value="4")
         plain.get_by_role("button", name="Add part").click()
         expect(plain.locator("#notice")).to_contain_text("Only 0 in stock")
         expect(plain.locator("tr", has_text="1 MΩ resistor")).to_have_count(0)
         plain.select_option("#part_id", value="6")
         plain.get_by_role("button", name="Add part").click()
-        expect(plain.locator("#notice")).to_contain_text("Saved.")
+        expect(plain.locator("#notice")).to_contain_text("Part added.")
+        expect(plain.locator("#repair_report")).to_have_value("No-JavaScript draft")
         expect(plain.locator("tr", has_text="100 nF ceramic capacitor")).to_have_count(1)
         plain.locator("tr", has_text="100 nF ceramic capacitor").get_by_role("button", name="Remove").click()
         expect(plain.locator("tr", has_text="100 nF ceramic capacitor")).to_have_count(0)

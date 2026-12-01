@@ -1,73 +1,50 @@
 {% if not ticket %}
-<section class="ms-panel">
-<div class="ms-panel__header"><h2>New repair</h2></div>
+<h1 class="ms-sr-only">New repair</h1>
+<section class="ms-panel" aria-labelledby="new-repair-title">
+<div class="ms-panel__header"><h2 id="new-repair-title">New repair</h2></div>
 <div class="ms-panel__body">
-<form class="ms-form" method="post" action="/tickets/new" hx-post="/tickets/new" hx-target="#ticket-form">
-<div class="ms-fields">
-<div class="ms-field"><label class="ms-label" for="customer">Customer</label>
-<select id="customer" name="customer" required><option value="">choose…</option>{% for c in customers %}<option value="{{ c.id }}" {% if customer_id == c.id %}selected{% endif %}>{{ c.name }}{% if c.phone %} — {{ c.phone }}{% else %} — #{{ c.id }}{% endif %}</option>{% endfor %}</select>
-{% if errors.customer %}<span class="ms-error">{{ errors.customer }}</span>{% endif %}</div>
-{% include "_ticket_device_fields.html" %}
+<form class="ms-form repair-intake" method="post" action="/tickets/new" hx-post="/tickets/new" hx-target="#ticket-form">
+<div>
+<div class="ms-field"><label class="ms-label" for="customer">Existing customer</label>
+<div class="ms-field js-picker" hidden><label class="ms-label" for="customer-search">Search by name or phone</label><input id="customer-search" type="search" data-filter-select="customer" autocomplete="off"></div>
+<select id="customer" name="customer"><option value="">Choose a customer…</option>{% for c in customers %}<option value="{{ c.id }}" {% if customer_id == c.id %}selected{% endif %}>{{ c.name }}{% if c.phone %} — {{ c.phone }}{% else %} — #{{ c.id }}{% endif %}</option>{% endfor %}</select>
 </div>
-<div class="ms-actions"><button class="ms-button ms-button--primary" type="submit">Create repair</button></div>
+<details class="repair-disclosure" {% if data.new_customer_name or data.new_customer_phone or not customers %}open{% endif %}>
+<summary>New customer instead</summary>
+<p class="ms-help">Leave the existing customer blank to create a customer with this repair.</p>
+<div class="ms-fields">
+<div class="ms-field"><label class="ms-label" for="new_customer_name">Name</label><input id="new_customer_name" name="new_customer_name" value="{{ data.new_customer_name or '' }}"></div>
+<div class="ms-field"><label class="ms-label" for="new_customer_phone">Phone <span class="ms-muted">(optional)</span></label><input id="new_customer_phone" name="new_customer_phone" type="tel" value="{{ data.new_customer_phone or '' }}"></div>
+</div>
+</details>
+{% if errors.customer %}<p class="ms-error">{{ errors.customer }}</p>{% endif %}
+</div>
+<div class="ms-fields">{% include "_ticket_device_fields.html" %}</div>
+<div class="ms-actions"><button class="ms-button ms-button--primary" type="submit">Create repair</button><a href="/tickets/">Cancel</a></div>
 </form>
 </div>
 </section>
 {% else %}
-<section class="ms-panel">
-<div class="ms-panel__header"><h2>Ticket {{ ticket.id }}</h2>{% if customer %}<a href="/customers/{{ customer.id }}">{{ customer.name }}</a>{% endif %}</div>
-<div class="ms-subbar"><span class="ms-subbar__meta">Created {{ ticket.created_at }} · Updated {{ ticket.updated_at }} UTC</span></div>
-<div class="ms-panel__body">
-<form class="ms-form" id="ticket-text" method="post" action="/tickets/{{ ticket.id }}" hx-post="/tickets/{{ ticket.id }}" hx-target="#ticket-form" hx-vals='{"section":"text"}' hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea">
-<div class="ms-fields">{% include "_ticket_device_fields.html" %}</div>
-<div class="ms-actions"><button class="ms-button ms-button--primary ms-button--small" type="submit">Save</button></div>
-</form>
-</div>
-</section>
-<section class="ms-panel">
-<div class="ms-panel__header"><h2>Repair report</h2></div>
-<div class="ms-panel__body">
-<form class="ms-form" id="ticket-report" method="post" action="/tickets/{{ ticket.id }}" hx-post="/tickets/{{ ticket.id }}" hx-target="#ticket-form" hx-vals='{"section":"report"}' hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea">
-<div class="ms-field ms-field--full"><label class="ms-label" for="repair_report">Repair report</label><textarea id="repair_report" name="repair_report" rows="3">{{ data.repair_report or '' }}</textarea></div>
-<div class="ms-actions"><button class="ms-button ms-button--primary ms-button--small" type="submit">Save report</button></div>
-</form>
-</div>
-</section>
-<section class="ms-panel">
-<div class="ms-panel__header"><h2>State</h2></div>
-<div class="ms-panel__body">
-<form class="ms-form" method="post" action="/tickets/{{ ticket.id }}/state" hx-post="/tickets/{{ ticket.id }}/state" hx-target="#ticket-form" hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea">
-{% if not ticket.closed %}<input type="hidden" name="picked_up" value="{{ 1 if ticket.picked_up else 0 }}"><input type="hidden" name="paid" value="{{ 1 if ticket.paid else 0 }}"><input type="hidden" name="repaired" value="{{ 1 if ticket.repaired else 0 }}">{% endif %}
-<div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-label" for="status">Status</label><select id="status" name="status"><option value="open" {% if not ticket.closed %}selected{% endif %}>open</option><option value="closed" {% if ticket.closed %}selected{% endif %}>closed</option></select></div>
-<div class="ms-field"><label class="ms-label" for="picked_up">Picked up</label><select id="picked_up" name="picked_up" {% if not ticket.closed %}disabled{% endif %}><option value="0" {% if not ticket.picked_up %}selected{% endif %}>no</option><option value="1" {% if ticket.picked_up %}selected{% endif %}>yes</option></select></div>
-<div class="ms-field"><label class="ms-label" for="paid">Paid</label><select id="paid" name="paid" {% if not ticket.closed %}disabled{% endif %}><option value="0" {% if not ticket.paid %}selected{% endif %}>no</option><option value="1" {% if ticket.paid %}selected{% endif %}>yes</option></select></div>
-<div class="ms-field"><label class="ms-label" for="repaired">Repaired</label><select id="repaired" name="repaired" {% if not ticket.closed %}disabled{% endif %}><option value="0" {% if not ticket.repaired %}selected{% endif %}>no</option><option value="1" {% if ticket.repaired %}selected{% endif %}>yes</option></select></div>
-<button class="ms-button ms-button--primary ms-no-print" type="submit">Apply state</button>
-</div>
-{% if not ticket.closed %}<p class="ms-help">Close the ticket to enable the toggles.</p>{% endif %}
-</form>
-</div>
-</section>
+<div class="repair-screen">
+<form class="ms-form repair-work" id="repair-work" method="post" action="/tickets/{{ ticket.id }}" hx-post="/tickets/{{ ticket.id }}" hx-target="#ticket-form" novalidate>
+<input type="hidden" name="back" value="{{ back }}">
+<button hidden type="submit" name="action" value="review"></button>
+{% include "_ticket_details.html" %}
+{% include "_ticket_prices.html" %}
+
+<section class="ms-panel" aria-labelledby="repair-report-title">
+<div class="ms-panel__header"><h2 id="repair-report-title">Repair report and parts used</h2></div>
+<div class="ms-panel__body repair-columns">
+{% include "_ticket_report.html" %}
 {% include "_ticket_parts.html" %}
-<section class="ms-panel">
-<div class="ms-panel__header"><h2>Prices</h2></div>
-<div class="ms-panel__body">
-<form class="ms-form" method="post" action="/tickets/{{ ticket.id }}/prices" hx-post="/tickets/{{ ticket.id }}/prices" hx-target="#ticket-form" hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea">
-<fieldset {% if locked %}disabled{% endif %}>
-<div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-label" for="parts">Parts</label><input id="parts" name="parts" inputmode="decimal" size="8" value="{{ parts }}"></div>
-<div class="ms-field"><label class="ms-label" for="repair">Repair</label><input id="repair" name="repair" inputmode="decimal" size="8" value="{{ repair }}"></div>
-<div class="ms-field"><label class="ms-label" for="total">Total</label><input id="total" inputmode="decimal" size="8" value="{{ total|cents }}" readonly aria-readonly="true"></div>
-<button class="ms-button ms-button--primary ms-no-print" type="submit">Save prices</button>
-</div>
-{% if locked %}<p class="ms-notice ms-notice--warning">Locked: closed and paid. Reopen to edit.</p>{% endif %}
-{% if errors.prices %}<span class="ms-error">{{ errors.prices }}</span>{% endif %}
-</fieldset>
-</form>
 </div>
 </section>
-<details class="ms-disclosure ms-no-print"><summary class="ms-button ms-button--danger ms-button--small">Delete ticket…</summary>
-<form method="post" action="/tickets/{{ ticket.id }}/delete" hx-post="/tickets/{{ ticket.id }}/delete"><p>Delete ticket {{ ticket.id }}{% if ticket.brand or ticket.model %} ({{ ticket.brand or "" }} {{ ticket.model or "" }}){% endif %}? {% if not ticket.closed %}Parts used return to stock. {% endif %}This cannot be undone.</p>
+</form>
+<noscript><p class="ms-help">Each action saves only its section. Other entries stay on this page until you save them or leave the repair.</p></noscript>
+<div class="ms-actions repair-footer"><a href="{{ back }}">← Back to repairs</a><button type="button" class="ms-button ms-button--quiet js-picker" hidden onclick="window.print()">Print summary</button></div>
+<details class="repair-disclosure"><summary>Delete repair…</summary>
+<form method="post" action="/tickets/{{ ticket.id }}/delete"><p>Delete repair #{{ ticket.id }}? {% if not ticket.closed %}Parts used return to stock. {% endif %}This cannot be undone.</p>
 <button class="ms-button ms-button--danger" type="submit">Confirm delete</button></form></details>
+</div>
+{% include "_ticket_print.html" %}
 {% endif %}

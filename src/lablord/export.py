@@ -30,6 +30,12 @@ def export(con, out=None):
     con.execute("BEGIN")
     try:
         if out and Path(out).suffix == ".sql":
+            for table in ("customers", "tickets", "locations", "categories", "components"):
+                columns = [row[1] for row in con.execute(f"PRAGMA table_info({table})") if row[2].upper() == "TEXT"]
+                if columns and con.execute(
+                    f"SELECT 1 FROM {table} WHERE " + " OR ".join(f"instr({col}, char(0)) > 0" for col in columns) + " LIMIT 1"
+                ).fetchone():
+                    raise ValueError(f"cannot export SQL: {table} contains a zero byte in text")
             text = "\n".join(con.iterdump()) + f"\nPRAGMA user_version={db.SCHEMA_VERSION};\n"
         else:
             data = inventory.export_data(con)

@@ -2,6 +2,7 @@
 {% block title %}Parts — {{ app_name }}{% endblock %}
 {% block content %}
 <h1 class="ms-sr-only">Parts</h1>
+<p id="parts-status" class="ms-sr-only" role="status" aria-live="polite">Parts shown: {{ parts|length }}{% if truncated %}+{% endif %}.</p>
 <section class="ms-panel">
 <div class="ms-panel__header"><h2>Find parts</h2></div>
 <div class="ms-panel__body">
@@ -20,7 +21,6 @@
 </form>
 </div>
 </section>
-<p id="parts-status" class="ms-sr-only" role="status" aria-live="polite">Parts shown: {{ parts|length }}{% if truncated %}+{% endif %}.</p>
 <section id="parts-results" class="ms-panel ms-table-window">
 {% include "_parts_results.html" %}
 </section>

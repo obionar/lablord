@@ -1,22 +1,15 @@
 import os
 import sqlite3
 import unicodedata
+from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
-_REPAIR_TABLES = """
-CREATE TABLE customers (
-  id         INTEGER PRIMARY KEY,
-  name       TEXT NOT NULL,
-  phone      TEXT,
-  mail       TEXT,
-  location   TEXT,
-  notes      TEXT,
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
+_TICKET_TABLE = """
 CREATE TABLE tickets (
-  id             INTEGER PRIMARY KEY,
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
   customer_id    INTEGER REFERENCES customers(id) ON DELETE SET NULL,
   device_type    TEXT,
   brand          TEXT,
@@ -33,25 +26,42 @@ CREATE TABLE tickets (
   created_at     TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
+"""
+
+_TICKET_INDEXES = """
 CREATE INDEX idx_tickets_customer ON tickets(customer_id);
 CREATE INDEX idx_tickets_closed ON tickets(closed);
 """
 
+_REPAIR_TABLES = f"""
+CREATE TABLE customers (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL,
+  phone      TEXT,
+  mail       TEXT,
+  location   TEXT,
+  notes      TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+{_TICKET_TABLE}
+{_TICKET_INDEXES}
+"""
+
 _INVENTORY_TABLES = """
 CREATE TABLE locations (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
   notes      TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE categories (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
   notes      TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE components (
-  id            INTEGER PRIMARY KEY,
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
   name          TEXT NOT NULL,
   category_id   INTEGER REFERENCES categories(id) ON DELETE SET NULL,
   location_id   INTEGER REFERENCES locations(id) ON DELETE SET NULL,
@@ -81,26 +91,9 @@ SCHEMA = f"""
 PRAGMA user_version={SCHEMA_VERSION};
 """
 
-MIGRATE_1_TO_2 = """
+MIGRATE_1_TO_2 = f"""
 ALTER TABLE tickets RENAME TO tickets_old;
-CREATE TABLE tickets (
-  id             INTEGER PRIMARY KEY,
-  customer_id    INTEGER REFERENCES customers(id) ON DELETE SET NULL,
-  device_type    TEXT,
-  brand          TEXT,
-  model          TEXT,
-  serial         TEXT,
-  reported_issue TEXT,
-  repair_report  TEXT,
-  closed         BOOLEAN NOT NULL DEFAULT FALSE,
-  picked_up      BOOLEAN NOT NULL DEFAULT FALSE,
-  paid           BOOLEAN NOT NULL DEFAULT FALSE,
-  repaired       BOOLEAN NOT NULL DEFAULT FALSE,
-  parts_cents    INTEGER NOT NULL DEFAULT 0,
-  repair_cents   INTEGER NOT NULL DEFAULT 0,
-  created_at     TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
-);
+{_TICKET_TABLE}
 INSERT INTO tickets (id, customer_id, device_type, brand, model, serial, reported_issue, repair_report,
                      closed, picked_up, paid, repaired, parts_cents, repair_cents, created_at, updated_at)
 SELECT id, customer_id, device_type, brand, model, serial, reported_issue, repair_report,
@@ -108,14 +101,13 @@ SELECT id, customer_id, device_type, brand, model, serial, reported_issue, repai
        parts_cents, repair_cents, created_at, updated_at
 FROM tickets_old;
 DROP TABLE tickets_old;
-CREATE INDEX idx_tickets_customer ON tickets(customer_id);
-CREATE INDEX idx_tickets_closed ON tickets(closed);
+{_TICKET_INDEXES}
 PRAGMA user_version=2;
 """
 
 MIGRATE_2_TO_3 = f"""
 {_INVENTORY_TABLES}
-PRAGMA user_version={SCHEMA_VERSION};
+PRAGMA user_version=3;
 """
 
 
@@ -137,6 +129,47 @@ def _run_script(con, script):
             con.execute(statement)
 
 
+@contextmanager
+def transaction(con):
+    outer = not con.in_transaction
+    if outer:
+        con.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        if outer:
+            con.commit()
+    except BaseException:
+        if outer:
+            con.rollback()
+        raise
+
+
+def atomic(fn):
+    @wraps(fn)
+    def wrapped(con, *args, **kwargs):
+        with transaction(con):
+            return fn(con, *args, **kwargs)
+    return wrapped
+
+
+def _migrate_ids(con):
+    for table in ("customers", "tickets", "locations", "categories", "components"):
+        sql = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()[0]
+        if "AUTOINCREMENT" in sql.upper():
+            continue
+        indexes = [row[0] for row in con.execute(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL", (table,))]
+        new_sql = sql.replace(f"CREATE TABLE {table}", f"CREATE TABLE {table}_new", 1)
+        new_sql = new_sql.replace("INTEGER PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT", 1)
+        con.execute(new_sql)
+        con.execute(f"INSERT INTO {table}_new SELECT * FROM {table}")
+        con.execute(f"DROP TABLE {table}")
+        con.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+        for index in indexes:
+            con.execute(index)
+    con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+
 def connect(data_dir):
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -146,13 +179,12 @@ def connect(data_dir):
         os.chmod(db_path, 0o600)
         con.row_factory = sqlite3.Row
         con.create_function("ifold", 1, fold, deterministic=True)
-        # SQLite ignores ON DELETE SET NULL unless this is on per connection.
-        con.execute("PRAGMA foreign_keys=ON")
         con.execute("PRAGMA busy_timeout=5000")
         version = con.execute("PRAGMA user_version").fetchone()[0]
         if version != SCHEMA_VERSION:
             # Two first-run processes can both see an old version; the write lock
             # and the second version check make only one of them apply each step.
+            con.execute("PRAGMA foreign_keys=OFF")
             con.execute("BEGIN IMMEDIATE")
             version = con.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
@@ -162,9 +194,17 @@ def connect(data_dir):
                 _run_script(con, MIGRATE_2_TO_3)
             elif version == 2:
                 _run_script(con, MIGRATE_2_TO_3)
+            elif version == 3:
+                pass
             elif version != SCHEMA_VERSION:
                 raise RuntimeError(f"unsupported schema version {version}")
+            if version in (1, 2, 3):
+                _migrate_ids(con)
+                if con.execute("PRAGMA foreign_key_check").fetchone():
+                    raise RuntimeError("foreign key check failed after migration")
             con.commit()
+        # Migration rebuilds tables with foreign keys disabled; enforce them for all normal operations.
+        con.execute("PRAGMA foreign_keys=ON")
     except BaseException:
         con.close()  # rolls back any open migration transaction
         raise

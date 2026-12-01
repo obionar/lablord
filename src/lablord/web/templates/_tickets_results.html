@@ -1,2 +1,2 @@
-<div class="ms-panel__header"><h2>Tickets <span class="ms-muted">({{ tickets|length }}{% if truncated %}+{% endif %})</span></h2><a class="ms-underline" href="/tickets/new">New repair</a></div>
+<div class="ms-panel__header"><h2>Results ({{ tickets|length }}{% if truncated %}+{% endif %})</h2><a class="ms-underline" href="/tickets/new{% if customer %}?customer={{ customer }}{% endif %}">New repair</a></div>
 {% include "_tickets_table.html" %}

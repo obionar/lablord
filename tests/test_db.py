@@ -60,7 +60,7 @@ class Migration(unittest.TestCase):
 
         con = db.connect(self.tmp.name)
         self.addCleanup(con.close)
-        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
         rows = con.execute(
             "SELECT closed, picked_up, paid, repaired, parts_cents FROM tickets ORDER BY id"
         ).fetchall()
@@ -90,7 +90,7 @@ class Migration(unittest.TestCase):
         self.addCleanup(fresh.close)
 
         def schema_map(c):
-            return {r[0]: r[1] for r in c.execute(
+            return {r[0]: r[1].replace('"', '') for r in c.execute(
                 "SELECT name, sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL")}
 
         self.assertEqual(schema_map(migrated), schema_map(fresh))
@@ -108,7 +108,7 @@ class Migration(unittest.TestCase):
 
         con = db.connect(self.tmp.name)
         self.addCleanup(con.close)
-        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 3)
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
         self.assertEqual(con.execute("SELECT name FROM customers").fetchone()[0], "Ada")
         self.assertEqual(con.execute("SELECT parts_cents FROM tickets").fetchone()[0], 4500)
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}

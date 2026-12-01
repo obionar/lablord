@@ -1,0 +1,11 @@
+<article id="repair-print" class="repair-print" {% if partial %}hx-swap-oob="true"{% endif %}>
+<h1>Repair #{{ ticket.id }}</h1>
+<p>{{ shop_name }}{% if customer %} · {{ customer.name }}{% endif %}</p>
+<dl>
+<dt>Device</dt><dd>{{ [ticket.brand, ticket.model, ticket.device_type]|select|join(' ') or '—' }}{% if ticket.serial %} · Serial {{ ticket.serial }}{% endif %}</dd>
+<dt>Reported issue</dt><dd>{{ ticket.reported_issue or '—' }}</dd>
+<dt>Repair report</dt><dd>{{ ticket.repair_report or '—' }}</dd>
+<dt>Status</dt><dd>{% include "_repair_badges.html" %}</dd>
+<dt>Total</dt><dd>{{ total|cents }}</dd>
+</dl>
+</article>

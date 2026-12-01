@@ -1,0 +1,6 @@
+<span class="repair-badges">
+<span class="ms-badge">{{ "Closed" if ticket.closed else "Open" }}</span>
+{% if ticket.closed %}<span class="ms-badge">{{ "Repaired" if ticket.repaired else "Not repaired" }}</span>{% endif %}
+<span class="ms-badge ms-badge--{{ 'success' if ticket.paid else 'warning' }}">{{ "Paid" if ticket.paid else "Unpaid" }}</span>
+<span class="ms-badge{% if ticket.picked_up %} ms-badge--success{% endif %}">{{ "Picked up" if ticket.picked_up else "Not picked up" }}</span>
+</span>

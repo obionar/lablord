@@ -1,6 +1,6 @@
 # Inventory web handlers (moved from lablord-inventory). Testable functions;
 # routes live in app.py. Shares Result/NotFound/_notice with the repair side.
-from urllib.parse import urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import bottle
 
@@ -112,6 +112,15 @@ def _part_data(form):
         "notes": form.get("notes") or "",
         "datasheet_url": form.get("datasheet_url") or "",
     }
+
+
+def _form_ref(value):
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        raise core.ValidationError("Invalid selection.", "form")
 
 
 def _part_data_from_row(part):
@@ -256,7 +265,7 @@ def act_part_create(con, render, form, htmx):
     data = _part_data(form)
     try:
         pid = core.create_component(
-            con, data["name"], category=data["category_id"], location=data["location_id"],
+            con, data["name"], category=_form_ref(data["category_id"]), location=_form_ref(data["location_id"]),
             quantity=form.get("quantity") or 0, value=data["value"], package=data["package"],
             notes=data["notes"], datasheet_url=data["datasheet_url"],
         )
@@ -270,8 +279,8 @@ def act_part_save(con, render, pid, form, htmx):
     _part(con, pid)
     data = _part_data(form)
     try:
-        core.update_component(con, pid, name=data["name"], category=data["category_id"],
-                              location=data["location_id"], value=data["value"], package=data["package"],
+        core.update_component(con, pid, name=data["name"], category=_form_ref(data["category_id"]),
+                              location=_form_ref(data["location_id"]), value=data["value"], package=data["package"],
                               notes=data["notes"], datasheet_url=data["datasheet_url"])
     except core.ValidationError as e:
         errors = {e.field or "form": str(e)}
@@ -300,6 +309,9 @@ def act_part_adjust(con, render, pid, form, htmx):
         return Result(303, "", {"Location": _with_notice(return_to, "stock-failed")})
     if htmx:
         part = _part(con, pid)
+        stock = parse_qs(urlparse(return_to).query).get("stock", [""])[0]
+        if (stock == "out" and part["quantity"] > 0) or (stock == "in" and part["quantity"] == 0):
+            return Result(200, "", {"HX-Refresh": "true"})
         return Result(200, render("_part_row.html", p=part, return_to=return_to)
                       + render("_notice_oob.html", notice=_notice("success", "Stock updated.")))
     return Result(303, "", {"Location": _with_notice(return_to, "stock-adjusted")})

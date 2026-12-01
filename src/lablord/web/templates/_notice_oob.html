@@ -1,1 +1,1 @@
-<div id="notice" class="ms-wrap" hx-swap-oob="true" role="status" aria-live="polite">{% if notice %}{% include "_notice.html" %}{% endif %}</div>
+<div id="notice" class="ms-wrap{% if notice_section %} ms-sr-only{% endif %}" hx-swap-oob="true" role="status" aria-live="polite">{% if notice %}{% include "_notice.html" %}{% endif %}</div>

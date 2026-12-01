@@ -39,7 +39,7 @@ def _ticket_line(t):
 
 def _cell(value, width):
     text = "" if value is None else str(value)
-    if len(text) > width:
+    if isinstance(value, str) and len(text) > width:
         text = text[: width - 1] + "…"
     return text.ljust(width)
 
@@ -376,6 +376,9 @@ def main(argv=None, default_data_dir=None):
     con = None
     try:
         con = db.connect(data_dir)
+        if args.cmd == "tickets" and args.action == "edit":
+            with db.transaction(con):
+                return _dispatch(con, args)
         return _dispatch(con, args)
     except (core.RuleError, inventory.ValidationError, inventory.NotFound,
             ValueError, OSError, sqlite3.Error, RuntimeError, OverflowError) as e:

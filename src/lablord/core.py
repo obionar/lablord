@@ -28,18 +28,19 @@ def prices_locked(t):
     return bool(t["closed"]) and bool(t["paid"])
 
 
+@db.atomic
 def add_customer(con, name, **fields):
     name = (name or "").strip()
     if not name:
         raise RuleError("customer name is required")
-    with con:
-        cur = con.execute(
-            "INSERT INTO customers (name, phone, mail, location, notes) VALUES (?,?,?,?,?)",
-            (name, fields.get("phone"), fields.get("mail"), fields.get("location"), fields.get("notes")),
-        )
-        return cur.lastrowid
+    cur = con.execute(
+        "INSERT INTO customers (name, phone, mail, location, notes) VALUES (?,?,?,?,?)",
+        (name, fields.get("phone"), fields.get("mail"), fields.get("location"), fields.get("notes")),
+    )
+    return cur.lastrowid
 
 
+@db.atomic
 def edit_customer(con, cid, **fields):
     get_customer(con, cid)
     if "name" in fields:
@@ -50,90 +51,91 @@ def edit_customer(con, cid, **fields):
     if not sets:
         return
     clause = ", ".join(f"{k}=?" for k in sets)
-    with con:
-        con.execute(f"UPDATE customers SET {clause} WHERE id=?", (*sets.values(), cid))
+    con.execute(f"UPDATE customers SET {clause} WHERE id=?", (*sets.values(), cid))
 
 
+@db.atomic
 def delete_customer(con, cid, cascade=False):
     get_customer(con, cid)
-    with con:
-        if cascade:
-            for t in con.execute("SELECT id, closed FROM tickets WHERE customer_id=?", (cid,)).fetchall():
-                _restore_parts_if_open(con, t)
-            con.execute("DELETE FROM tickets WHERE customer_id=?", (cid,))
-        con.execute("DELETE FROM customers WHERE id=?", (cid,))
+    if cascade:
+        for t in con.execute("SELECT id, closed FROM tickets WHERE customer_id=?", (cid,)).fetchall():
+            _restore_parts_if_open(con, t)
+        con.execute("DELETE FROM tickets WHERE customer_id=?", (cid,))
+    con.execute("DELETE FROM customers WHERE id=?", (cid,))
 
 
+@db.atomic
 def create_ticket(con, customer_id, **fields):
     get_customer(con, customer_id)
-    with con:
-        cur = con.execute(
-            "INSERT INTO tickets (customer_id, device_type, brand, model, serial, reported_issue, repair_report) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (customer_id, *(fields.get(k) for k in TICKET_FIELDS)),
-        )
-        return cur.lastrowid
+    cur = con.execute(
+        "INSERT INTO tickets (customer_id, device_type, brand, model, serial, reported_issue, repair_report) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (customer_id, *(fields.get(k) for k in TICKET_FIELDS)),
+    )
+    return cur.lastrowid
 
 
+@db.atomic
 def edit_ticket(con, tid, **fields):
     get_ticket(con, tid)
     sets = {k: fields[k] for k in TICKET_FIELDS if k in fields}
     if not sets:
         return
     clause = ", ".join(f"{k}=?" for k in sets)
-    with con:
-        con.execute(
-            f"UPDATE tickets SET {clause}, updated_at=datetime('now') WHERE id=?", (*sets.values(), tid)
-        )
+    con.execute(
+        f"UPDATE tickets SET {clause}, updated_at=datetime('now') WHERE id=?", (*sets.values(), tid)
+    )
 
 
+@db.atomic
 def set_status(con, tid, status):
     if status not in ("open", "closed"):
         raise RuleError("status must be open or closed")
     get_ticket(con, tid)
-    with con:
-        if status == "open":
-            con.execute(
-                "UPDATE tickets SET closed=0, repaired=0, updated_at=datetime('now') WHERE id=?", (tid,)
-            )
-        else:
-            con.execute("UPDATE tickets SET closed=1, updated_at=datetime('now') WHERE id=?", (tid,))
+    if status == "open":
+        con.execute(
+            "UPDATE tickets SET closed=0, repaired=0, updated_at=datetime('now') WHERE id=?", (tid,)
+        )
+    else:
+        con.execute("UPDATE tickets SET closed=1, updated_at=datetime('now') WHERE id=?", (tid,))
 
 
+@db.atomic
 def set_toggle(con, tid, field, value):
     if field not in TOGGLES:
         raise RuleError(f"unknown toggle {field}")
     t = get_ticket(con, tid)
     if not t["closed"]:
         raise RuleError("toggles can only be set on a closed ticket")
-    with con:
-        if field == "picked_up" and t["picked_up"] == 1 and value == 0:
-            con.execute(
-                "UPDATE tickets SET picked_up=0, closed=0, repaired=0, updated_at=datetime('now') WHERE id=?",
-                (tid,),
-            )
-        else:
-            con.execute(
-                f"UPDATE tickets SET {field}=?, updated_at=datetime('now') WHERE id=?", (value, tid)
-            )
+    if field == "picked_up" and t["picked_up"] == 1 and value == 0:
+        con.execute(
+            "UPDATE tickets SET picked_up=0, closed=0, repaired=0, updated_at=datetime('now') WHERE id=?",
+            (tid,),
+        )
+    else:
+        con.execute(
+            f"UPDATE tickets SET {field}=?, updated_at=datetime('now') WHERE id=?", (value, tid)
+        )
 
 
+@db.atomic
 def update_prices(con, tid, parts_cents, repair_cents):
     t = get_ticket(con, tid)
     if prices_locked(t):
         raise RuleError("prices are locked while the ticket is closed and paid")
-    with con:
-        con.execute(
-            "UPDATE tickets SET parts_cents=?, repair_cents=?, paid=0, updated_at=datetime('now') WHERE id=?",
-            (parts_cents, repair_cents, tid),
-        )
+    if (t["parts_cents"], t["repair_cents"]) == (parts_cents, repair_cents):
+        return
+    con.execute(
+        "UPDATE tickets SET parts_cents=?, repair_cents=?, paid=0, updated_at=datetime('now') WHERE id=?",
+        (parts_cents, repair_cents, tid),
+    )
 
 
+@db.atomic
 def delete_ticket(con, tid):
     t = get_ticket(con, tid)
-    with con:
-        _restore_parts_if_open(con, t)
-        con.execute("DELETE FROM tickets WHERE id=?", (tid,))
+    _restore_parts_if_open(con, t)
+    con.execute("DELETE FROM tickets WHERE id=?", (tid,))
 
 
 def _restore_parts_if_open(con, t):
@@ -161,38 +163,43 @@ def _parts_editable(con, tid):
     return t
 
 
-def add_ticket_part(con, tid, pid, qty=1):
+@db.atomic
+def add_ticket_part(con, tid, pid, qty=1, *, expected_qty=None):
     _parts_editable(con, tid)
     if not inventory._valid_id(pid):
         raise inventory.NotFound(f"part {pid}")
     qty = inventory._quantity(qty)
     if qty == 0:
         raise inventory.ValidationError("Quantity must be at least 1.", "quantity")
-    with con:
-        row = con.execute("SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid)).fetchone()
-        if row and row["quantity"] + qty > inventory.MAX_QUANTITY:
-            raise inventory.ValidationError(f"Quantity cannot exceed {inventory.MAX_QUANTITY}.", "quantity")
-        inventory._move_stock(con, pid, -qty)
-        con.execute(
-            "INSERT INTO ticket_parts (ticket_id, component_id, quantity) VALUES (?,?,?) "
-            "ON CONFLICT(ticket_id, component_id) DO UPDATE SET quantity=quantity+excluded.quantity",
-            (tid, pid, qty),
-        )
-        con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
+    row = con.execute("SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid)).fetchone()
+    if expected_qty is not None and expected_qty != (row["quantity"] if row else 0):
+        raise RuleError("Parts on this repair changed. Review the quantity before trying again.")
+    if row and row["quantity"] + qty > inventory.MAX_QUANTITY:
+        raise inventory.ValidationError(f"Quantity cannot exceed {inventory.MAX_QUANTITY}.", "quantity")
+    inventory._move_stock(con, pid, -qty)
+    con.execute(
+        "INSERT INTO ticket_parts (ticket_id, component_id, quantity) VALUES (?,?,?) "
+        "ON CONFLICT(ticket_id, component_id) DO UPDATE SET quantity=quantity+excluded.quantity",
+        (tid, pid, qty),
+    )
+    con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
 
 
-def remove_ticket_part(con, tid, pid):
+@db.atomic
+def remove_ticket_part(con, tid, pid, *, expected_qty=None):
     _parts_editable(con, tid)
     if not inventory._valid_id(pid):
         raise inventory.NotFound(f"part {pid}")
-    with con:
-        row = con.execute(
-            "DELETE FROM ticket_parts WHERE ticket_id=? AND component_id=? RETURNING quantity", (tid, pid)
-        ).fetchone()
-        if row is None:
-            raise inventory.NotFound(f"part {pid} on ticket {tid}")
-        inventory._move_stock(con, pid, row["quantity"])
-        con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
+    row = con.execute(
+        "SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid)
+    ).fetchone()
+    if expected_qty is not None and expected_qty != (row["quantity"] if row else 0):
+        raise RuleError("Parts on this repair changed. Review the quantity before trying again.")
+    if row is None:
+        raise inventory.NotFound(f"part {pid} on ticket {tid}")
+    inventory._move_stock(con, pid, row["quantity"])
+    con.execute("DELETE FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid))
+    con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
 
 
 def list_customers(con, search=None, limit=None):
@@ -218,14 +225,24 @@ def list_tickets(con, search=None, status=None, picked_up=None, paid=None, custo
     )
     params = []
     if search:
-        p = db.like_pattern(search)
-        sql += (
-            " AND (ifold(c.name) LIKE ? ESCAPE '\\' OR ifold(t.device_type) LIKE ? ESCAPE '\\' "
-            "OR ifold(t.brand) LIKE ? ESCAPE '\\' OR ifold(t.model) LIKE ? ESCAPE '\\' "
-            "OR ifold(t.serial) LIKE ? ESCAPE '\\' OR ifold(t.reported_issue) LIKE ? ESCAPE '\\' "
-            "OR ifold(t.repair_report) LIKE ? ESCAPE '\\')"
-        )
-        params += [p] * 7
+        search = search.strip()
+        number = search.removeprefix("#")
+        is_id = number.isascii() and number.isdecimal() and len(number) <= 19 and int(number) <= 2**63 - 1
+        if search.startswith("#") and is_id:
+            sql += " AND t.id=?"
+            params.append(int(number))
+        else:
+            sql += " AND ("
+            if is_id:
+                sql += "t.id=? OR "
+                params.append(int(number))
+            sql += (
+                "ifold(c.name) LIKE ? ESCAPE '\\' OR ifold(t.device_type) LIKE ? ESCAPE '\\' "
+                "OR ifold(t.brand) LIKE ? ESCAPE '\\' OR ifold(t.model) LIKE ? ESCAPE '\\' "
+                "OR ifold(t.serial) LIKE ? ESCAPE '\\' OR ifold(t.reported_issue) LIKE ? ESCAPE '\\' "
+                "OR ifold(t.repair_report) LIKE ? ESCAPE '\\')"
+            )
+            params += [db.like_pattern(search)] * 7
     if status:
         sql += " AND t.closed=?"
         params.append(1 if status == "closed" else 0)

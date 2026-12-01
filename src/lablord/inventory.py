@@ -1,5 +1,4 @@
-# Inventory core (moved from lablord-inventory). Callers own transaction
-# boundaries (`with con:`); the only internal commit-free helper is _move_stock.
+# Inventory writes use db.atomic; _move_stock joins its caller's transaction.
 import sqlite3
 from datetime import datetime, timezone
 from urllib.parse import urlparse
@@ -57,7 +56,10 @@ def _url(value):
     value = _text(value, "Datasheet URL", MAX_URL)
     if value is None:
         return None
-    parsed = urlparse(value)
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        raise ValidationError("Datasheet URL must start with http:// or https://.", "datasheet_url")
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValidationError("Datasheet URL must start with http:// or https://.", "datasheet_url")
     return value
@@ -74,7 +76,7 @@ def _resolve(con, table, ref, label):
     ref = str(ref).strip()
     if ref.lower() == "none":
         return None
-    if ref.isdigit():
+    if ref.isdecimal():
         rid = int(ref)
         if _valid_id(rid) and con.execute(f"SELECT id FROM {table} WHERE id=?", (rid,)).fetchone() is not None:
             return rid
@@ -175,6 +177,7 @@ def get_component(con, cid):
     return row
 
 
+@db.atomic
 def create_component(con, name, category=None, location=None, quantity=0, value=None,
                      package=None, notes=None, datasheet_url=None):
     name = _text(name, "Name", MAX_NAME, required=True)
@@ -185,15 +188,15 @@ def create_component(con, name, category=None, location=None, quantity=0, value=
     package = _text(package, "Package", MAX_TEXT)
     notes = _text(notes, "Notes", MAX_NOTES)
     datasheet_url = _url(datasheet_url)
-    with con:
-        cur = con.execute(
-            "INSERT INTO components (name, category_id, location_id, quantity, value, package, notes, datasheet_url) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            (name, cid, lid, qty, value, package, notes, datasheet_url),
-        )
+    cur = con.execute(
+        "INSERT INTO components (name, category_id, location_id, quantity, value, package, notes, datasheet_url) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (name, cid, lid, qty, value, package, notes, datasheet_url),
+    )
     return cur.lastrowid
 
 
+@db.atomic
 def update_component(con, cid, **changes):
     get_component(con, cid)
     allowed = {"name", "category", "location", "value", "package", "notes", "datasheet_url"}
@@ -221,8 +224,7 @@ def update_component(con, cid, **changes):
         return
     sets.append("updated_at=datetime('now')")
     params.append(cid)
-    with con:
-        con.execute(f"UPDATE components SET {', '.join(sets)} WHERE id=?", params)
+    con.execute(f"UPDATE components SET {', '.join(sets)} WHERE id=?", params)
 
 
 def _move_stock(con, cid, delta):
@@ -252,19 +254,19 @@ def _move_stock(con, cid, delta):
     return con.execute("SELECT quantity FROM components WHERE id=?", (cid,)).fetchone()["quantity"]
 
 
+@db.atomic
 def adjust_quantity(con, cid, delta):
-    with con:
-        return _move_stock(con, cid, delta)
+    return _move_stock(con, cid, delta)
 
 
+@db.atomic
 def delete_component(con, cid):
     if not _valid_id(cid):
         raise NotFound(f"part {cid}")
     used = con.execute("SELECT COUNT(*) FROM ticket_parts WHERE component_id=?", (cid,)).fetchone()[0]
     if used:
         raise ValidationError(f"Part is used in {used} ticket(s); remove it from them first.", "form")
-    with con:
-        cur = con.execute("DELETE FROM components WHERE id=?", (cid,))
+    cur = con.execute("DELETE FROM components WHERE id=?", (cid,))
     if cur.rowcount == 0:
         raise NotFound(f"part {cid}")
 
@@ -280,19 +282,20 @@ def _named_row(con, table, rid, label):
     return row
 
 
+@db.atomic
 def _create_named(con, table, label, name, notes):
     name = _text(name, f"{label} name", MAX_NAME, required=True)
     notes = _text(notes, "Notes", MAX_NOTES)
     if _name_taken(con, table, name):
         raise ValidationError(f"A {label.lower()} named '{name}' already exists.", "name")
     try:
-        with con:
-            cur = con.execute(f"INSERT INTO {table} (name, notes) VALUES (?,?)", (name, notes))
+        cur = con.execute(f"INSERT INTO {table} (name, notes) VALUES (?,?)", (name, notes))
     except sqlite3.IntegrityError:
         raise ValidationError(f"A {label.lower()} named '{name}' already exists.", "name")
     return cur.lastrowid
 
 
+@db.atomic
 def _update_named(con, table, label, rid, **changes):
     _named_row(con, table, rid, label)
     sets, params = [], []
@@ -309,8 +312,7 @@ def _update_named(con, table, label, rid, **changes):
         return
     params.append(rid)
     try:
-        with con:
-            con.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE id=?", params)
+        con.execute(f"UPDATE {table} SET {', '.join(sets)} WHERE id=?", params)
     except sqlite3.IntegrityError:
         raise ValidationError(f"A {label.lower()} with that name already exists.", "name")
 
@@ -336,12 +338,12 @@ def _list_named(con, table, column):
     ).fetchall()
 
 
+@db.atomic
 def _delete_named(con, table, label, column, rid):
     if not _valid_id(rid):
         raise NotFound(f"{label.lower()} {rid}")
     count = con.execute(f"SELECT COUNT(*) FROM components WHERE {column}=?", (rid,)).fetchone()[0]
-    with con:
-        cur = con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))
+    cur = con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))
     if cur.rowcount == 0:
         raise NotFound(f"{label.lower()} {rid}")
     return count

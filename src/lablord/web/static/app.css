@@ -6,3 +6,51 @@
 /* Whole-panel dashboard links: the row-link overlay pattern, panel-scoped. */
 .ms-panel--link { position: relative; }
 .ms-panel--link .ms-panel__body a::after { content: ""; position: absolute; inset: 0; }
+
+.repair-work > .ms-panel + .ms-panel { margin-top: 0; }
+#repair-title { font-size: var(--ms-text-lg); }
+.repair-footer { margin-block-start: var(--ms-space-4); }
+.repair-work .ms-notice { margin-block: .75rem 0; }
+.repair-disclosure { margin-block: .7rem; }
+.repair-disclosure summary { cursor: pointer; font-weight: 600; }
+.repair-disclosure .ms-fields { margin-top: .5rem; }
+.repair-badges { display: inline-flex; flex-wrap: wrap; gap: .3rem; }
+.repair-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ms-space-4); }
+.repair-column-secondary { border-inline-start: 1px solid var(--ms-line); padding-inline-start: var(--ms-space-4); }
+.repair-control-stack { display: grid; gap: var(--ms-space-2); }
+.repair-control-stack :is(input, select) { width: 100%; min-height: 2.875rem; }
+.repair-parts-table { min-width: 0; margin-bottom: .75rem; }
+.repair-parts-table td:first-child { overflow-wrap: anywhere; }
+.repair-parts-table td:last-child { text-align: right; }
+.repair-part-inputs select { width: 100%; }
+.repair-part-inputs .ms-field:first-child { flex: 1 1 14rem; min-width: 0; }
+.repair-part-inputs input { max-width: 7rem; }
+:is(.repair-work, .repair-intake) :is(input:not([type=hidden]), select) { max-width: 100%; }
+:is(.repair-work, .repair-intake) textarea { overflow-wrap: anywhere; }
+.repair-print { display: none; }
+.repair-page-heading { display: flex; flex-wrap: wrap; gap: .75rem; justify-content: flex-end; align-items: center; margin-bottom: .75rem; }
+.repair-queue { margin-block: 1rem; }
+.repair-queue .ms-panel { margin: 0; }
+.repair-queue ul { padding-inline-start: 1.2rem; }
+.repair-row-meta { display: block; color: var(--ms-muted); font-size: .9rem; }
+.ticket-status-column { width: 1%; white-space: nowrap; }
+.ticket-status { padding: .15em .55em; font-weight: 600; }
+.ticket-filters { display: grid; grid-template-columns: minmax(0, 1fr) repeat(3, minmax(0, 9rem)) auto; align-items: center; gap: var(--ms-space-2); }
+.ticket-filters :is(input[type=search], select) { width: 100%; }
+.ticket-filter-actions { gap: var(--ms-space-2); flex-wrap: nowrap; }
+@media (max-width: 56rem) {
+  .repair-columns { grid-template-columns: minmax(0, 1fr); }
+  .repair-column-secondary { border-inline-start: 0; padding-inline-start: 0; border-top: 1px solid var(--ms-line); padding-top: var(--ms-space-4); }
+}
+@media (max-width: 42rem) {
+  .repair-work .ms-button, .repair-intake .ms-button, .repair-page-heading .ms-button { min-height: 44px; }
+  .ticket-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ticket-search { grid-column: 1 / -1; }
+}
+@media print {
+  .repair-ticket .repair-screen, body:has(.repair-print) #notice { display: none; }
+  .repair-print { display: block; color: #000; background: #fff; }
+  .repair-print dt { margin-top: .75em; font-weight: 700; }
+  .repair-print dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .repair-print .ms-badge { color: #000; background: transparent; }
+}

@@ -1,4 +1,4 @@
-from . import core
+from . import core, db
 
 CATEGORIES = [
     (1, "Resistors", "Through-hole and SMD fixed resistors."),
@@ -52,15 +52,15 @@ COMPONENTS = [
 ]
 
 
+@db.atomic
 def seed(con, force=False):
     tables = ("ticket_parts", "tickets", "customers", "components", "categories", "locations")
     if not force:
         for table in tables:
             if con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
                 raise core.RuleError("database is not empty; use --force to reseed")
-    with con:
-        for table in tables:
-            con.execute(f"DELETE FROM {table}")
+    for table in tables:
+        con.execute(f"DELETE FROM {table}")
 
     ada = core.add_customer(con, "Ada Lovelace", phone="555-0101", mail="ada@example.test", location="London")
     grace = core.add_customer(con, "Grace Hopper", phone="555-0102", mail="grace@example.test", location="New York")
@@ -68,7 +68,7 @@ def seed(con, force=False):
     core.add_customer(con, "Νίκη Παπαδοπούλου", phone="555-0104", mail="niki@example.test", location="Αθήνα")
 
     # open
-    core.create_ticket(con, ada, device_type="laptop", brand="Acme", model="X1", serial="SN-001", reported_issue="no power")
+    t1 = core.create_ticket(con, ada, device_type="laptop", brand="Acme", model="X1", serial="SN-001", reported_issue="no power")
     # closed, picked up, unpaid (delayed payment), repaired yes
     t2 = core.create_ticket(con, grace, device_type="phone", brand="Acme", model="P2", serial="SN-002", reported_issue="cracked screen")
     core.set_status(con, t2, "closed")
@@ -97,15 +97,18 @@ def seed(con, force=False):
     t6 = core.create_ticket(con, alan, device_type="monitor", brand="Acme", model="M6", serial="SN-006", reported_issue="flicker")
     core.set_status(con, t6, "closed")
 
-    with con:
-        con.executemany("INSERT INTO categories (id, name, notes) VALUES (?,?,?)", CATEGORIES)
-        con.executemany("INSERT INTO locations (id, name, notes) VALUES (?,?,?)", LOCATIONS)
-        con.executemany(
+    categories = {old: con.execute("INSERT INTO categories (name, notes) VALUES (?,?)", (name, notes)).lastrowid
+                  for old, name, notes in CATEGORIES}
+    locations = {old: con.execute("INSERT INTO locations (name, notes) VALUES (?,?)", (name, notes)).lastrowid
+                 for old, name, notes in LOCATIONS}
+    parts = []
+    for name, category, location, quantity, value, package, notes, url in COMPONENTS:
+        cur = con.execute(
             "INSERT INTO components (name, category_id, location_id, quantity, value, package, notes, datasheet_url) "
             "VALUES (?,?,?,?,?,?,?,?)",
-            COMPONENTS,
-        )
+            (name, categories.get(category), locations.get(location), quantity, value, package, notes, url))
+        parts.append(cur.lastrowid)
     # parts consumed by the open demo ticket (real rules, stock decremented)
-    core.add_ticket_part(con, 1, 2, 2)
-    core.add_ticket_part(con, 1, 15, 1)
+    core.add_ticket_part(con, t1, parts[1], 2)
+    core.add_ticket_part(con, t1, parts[14], 1)
     return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
