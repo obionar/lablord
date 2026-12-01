@@ -105,4 +105,7 @@ def seed(con, force=False):
             "VALUES (?,?,?,?,?,?,?,?)",
             COMPONENTS,
         )
+    # parts consumed by the open demo ticket (real rules, stock decremented)
+    core.add_ticket_part(con, 1, 2, 2)
+    core.add_ticket_part(con, 1, 15, 1)
     return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}

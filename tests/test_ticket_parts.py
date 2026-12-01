@@ -1,0 +1,206 @@
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+from lablord import cli, core, db, seed
+from lablord import inventory as inv
+from lablord.web import app as web
+from test_inventory_web import Client
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.con = db.connect(self.tmp.name)
+        seed.seed(self.con)
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.con.close)
+
+    def line(self, tid, pid):
+        rows = [r for r in core.list_ticket_parts(self.con, tid) if r["component_id"] == pid]
+        return rows[0] if rows else None
+
+    def stock(self, pid):
+        return inv.get_component(self.con, pid)["quantity"]
+
+
+class CoreRules(Base):
+    def test_seed_lines_on_open_ticket(self):
+        self.assertEqual(self.line(1, 2)["quantity"], 2)
+        self.assertEqual(self.stock(2), 178)
+
+    def test_add_consumes_and_list(self):
+        core.add_ticket_part(self.con, 1, 3, 5)
+        self.assertEqual(self.stock(3), 90)
+        line = self.line(1, 3)
+        self.assertEqual(line["quantity"], 5)
+        self.assertEqual(line["name"], "100 Ω resistor")
+
+    def test_duplicate_add_increments(self):
+        core.add_ticket_part(self.con, 1, 3, 2)
+        core.add_ticket_part(self.con, 1, 3, 3)
+        self.assertEqual(self.line(1, 3)["quantity"], 5)
+        self.assertEqual(self.stock(3), 90)
+
+    def test_remove_restores(self):
+        core.add_ticket_part(self.con, 1, 3, 5)
+        core.remove_ticket_part(self.con, 1, 3)
+        self.assertIsNone(self.line(1, 3))
+        self.assertEqual(self.stock(3), 95)
+
+    def test_insufficient_stock_is_atomic(self):
+        with self.assertRaises(inv.ValidationError):
+            core.add_ticket_part(self.con, 1, 4, 1)  # out of stock
+        with self.assertRaises(inv.ValidationError):
+            core.add_ticket_part(self.con, 1, 5, 16)  # only 15 in stock
+        self.assertIsNone(self.line(1, 4))
+        self.assertIsNone(self.line(1, 5))
+        self.assertEqual(self.stock(5), 15)
+
+    def test_locked_closed_paid(self):
+        with self.assertRaises(core.RuleError):
+            core.add_ticket_part(self.con, 3, 3, 1)
+        with self.assertRaises(core.RuleError):
+            core.remove_ticket_part(self.con, 3, 3)
+        core.set_status(self.con, 3, "open")
+        core.add_ticket_part(self.con, 3, 3, 1)
+        self.assertEqual(self.line(3, 3)["quantity"], 1)
+
+    def test_closed_unpaid_editable(self):
+        core.add_ticket_part(self.con, 2, 3, 1)
+        self.assertEqual(self.line(2, 3)["quantity"], 1)
+
+    def test_delete_open_ticket_restores(self):
+        core.add_ticket_part(self.con, 1, 3, 5)
+        core.delete_ticket(self.con, 1)
+        self.assertEqual(self.stock(3), 95)
+        self.assertEqual(self.stock(2), 180)  # seed lines returned too
+        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM ticket_parts WHERE ticket_id=1").fetchone()[0], 0)
+
+    def test_delete_closed_ticket_keeps_consumed(self):
+        core.add_ticket_part(self.con, 2, 3, 5)
+        core.delete_ticket(self.con, 2)
+        self.assertEqual(self.stock(3), 90)
+
+    def test_customer_cascade_per_ticket_state(self):
+        core.add_ticket_part(self.con, 4, 3, 5)  # customer 1: ticket 1 open, ticket 4 closed
+        core.delete_customer(self.con, 1, cascade=True)
+        self.assertEqual(self.stock(2), 180)  # open ticket 1 restored
+        self.assertEqual(self.stock(3), 90)   # closed ticket 4 stays consumed
+
+    def test_part_delete_restrict_names_count(self):
+        with self.assertRaises(inv.ValidationError) as cm:
+            inv.delete_component(self.con, 2)
+        self.assertIn("1 ticket(s)", str(cm.exception))
+        core.remove_ticket_part(self.con, 1, 2)
+        inv.delete_component(self.con, 2)
+        with self.assertRaises(inv.NotFound):
+            inv.get_component(self.con, 2)
+
+    def test_qty_validation(self):
+        for bad in (0, -1, "1.5", "x"):
+            with self.assertRaises(inv.ValidationError):
+                core.add_ticket_part(self.con, 1, 3, bad)
+        with self.assertRaises(inv.ValidationError):
+            core.add_ticket_part(self.con, 1, 3, inv.MAX_QUANTITY + 1)
+
+    def test_line_quantity_cap(self):
+        pid = inv.create_component(self.con, "Bulk", quantity=inv.MAX_QUANTITY)
+        core.add_ticket_part(self.con, 1, pid, inv.MAX_QUANTITY - 1)
+        with self.assertRaises(inv.ValidationError):
+            core.add_ticket_part(self.con, 1, pid, 2)
+        self.assertEqual(self.line(1, pid)["quantity"], inv.MAX_QUANTITY - 1)
+
+    def test_unknown_part_and_ticket(self):
+        with self.assertRaises(inv.NotFound):
+            core.add_ticket_part(self.con, 1, 999, 1)
+        with self.assertRaises(core.RuleError):
+            core.add_ticket_part(self.con, 999, 3, 1)
+        with self.assertRaises(inv.NotFound):
+            core.remove_ticket_part(self.con, 1, 999)
+
+
+class Cli(Base):
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(["--data-dir", self.tmp.name, *argv], default_data_dir=self.tmp.name)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_parts_verbs(self):
+        code, out, _ = self.run_cli("tickets", "parts", "list", "1", "--json")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(json.loads(out)), 2)
+        self.assertEqual(self.run_cli("tickets", "parts", "add", "1", "--part", "3", "--qty", "4")[0], 0)
+        self.assertEqual(self.stock(3), 91)
+        self.assertEqual(self.run_cli("tickets", "parts", "remove", "1", "--part", "3")[0], 0)
+        self.assertEqual(self.stock(3), 95)
+
+    def test_locked_and_missing(self):
+        code, _, err = self.run_cli("tickets", "parts", "add", "3", "--part", "3")
+        self.assertEqual(code, 1)
+        self.assertIn("locked", err)
+        self.assertEqual(self.run_cli("tickets", "parts", "remove", "1", "--part", "999")[0], 1)
+
+
+class Web(Base):
+    def setUp(self):
+        super().setUp()
+        self.client = Client(web.create_app(self.tmp.name))
+
+    def test_parts_window_renders(self):
+        status, _, body = self.client.get("/tickets/1")
+        self.assertEqual(status, 200)
+        self.assertIn("Parts used", body)
+        self.assertIn("4.7 kΩ resistor", body)
+        self.assertIn("<optgroup", body)
+        self.assertIn("in stock)", body)
+
+    def test_add_part_htmx_preserves_unsaved_text(self):
+        status, _, body = self.client.post("/tickets/1/parts",
+                                           {"part_id": "3", "qty": "4", "brand": "TypedBrand", "repair_report": "unsaved note"},
+                                           headers={"HX-Request": "true"})
+        self.assertEqual(status, 200)
+        self.assertIn("Part added.", body)
+        self.assertIn("TypedBrand", body)
+        self.assertIn("unsaved note", body)
+        self.assertEqual(self.stock(3), 91)
+
+    def test_add_part_no_js_redirects(self):
+        status, headers, _ = self.client.post("/tickets/1/parts", {"part_id": "3", "qty": "1"})
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["location"], "/tickets/1?saved=1")
+
+    def test_insufficient_stock_inline_error(self):
+        status, _, body = self.client.post("/tickets/1/parts", {"part_id": "4", "qty": "1"},
+                                           headers={"HX-Request": "true"})
+        self.assertEqual(status, 200)
+        self.assertIn("Only 0 in stock", body)
+        self.assertIsNone(self.line(1, 4))
+
+    def test_remove_htmx_restores(self):
+        status, _, body = self.client.post("/tickets/1/parts/2/delete", headers={"HX-Request": "true"})
+        self.assertEqual(status, 200)
+        self.assertIn("Part removed", body)
+        self.assertEqual(self.stock(2), 180)
+
+    def test_locked_window(self):
+        _, _, body = self.client.get("/tickets/3")
+        self.assertIn("Parts used", body)
+        self.assertIn("Locked: closed and paid", body)
+        status, _, body = self.client.post("/tickets/3/parts", {"part_id": "3", "qty": "1"},
+                                           headers={"HX-Request": "true"})
+        self.assertEqual(status, 200)
+        self.assertIn("locked", body)
+
+    def test_choose_part_error(self):
+        status, _, body = self.client.post("/tickets/1/parts", {"part_id": "", "qty": "1"},
+                                           headers={"HX-Request": "true"})
+        self.assertEqual(status, 200)
+        self.assertIn("Choose a part.", body)
+
+
+if __name__ == "__main__":
+    unittest.main()

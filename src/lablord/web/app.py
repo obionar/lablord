@@ -149,7 +149,10 @@ def _ticket_kw(con, t, form, errors, notice):
     customer = core.get_customer(con, t["customer_id"]) if t["customer_id"] else None
     return dict(ticket=t, data=data, errors=errors or {}, notice=notice, customer=customer,
                 locked=core.prices_locked(t), total=t["parts_cents"] + t["repair_cents"],
-                parts=money.format_cents(t["parts_cents"]), repair=money.format_cents(t["repair_cents"]))
+                parts=money.format_cents(t["parts_cents"]), repair=money.format_cents(t["repair_cents"]),
+                parts_used=[dict(r) for r in core.list_ticket_parts(con, t["id"])],
+                parts_catalog=[dict(r, category_name=r["category_name"] or "Uncategorized")
+                               for r in inventory.list_components(con)])
 
 
 # --- customer actions ------------------------------------------------------
@@ -282,6 +285,27 @@ def act_ticket_delete(con, render, tid, htmx):
     _ticket(con, tid)
     core.delete_ticket(con, tid)
     return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": "/tickets/"})
+
+
+def act_ticket_part_add(con, render, tid, form, htmx):
+    _ticket(con, tid)
+    pid = _int_or_none(form.get("part_id"))
+    if pid is None:
+        return _ticket_result(con, render, tid, form, {}, _notice("error", "Choose a part."), htmx)
+    try:
+        core.add_ticket_part(con, tid, pid, form.get("qty") or 1)
+    except (core.RuleError, inventory.ValidationError, inventory.NotFound) as e:
+        return _ticket_result(con, render, tid, form, {}, _notice("error", str(e)), htmx)
+    return _ticket_result(con, render, tid, form, None, _notice("success", "Part added."), htmx)
+
+
+def act_ticket_part_remove(con, render, tid, pid, form, htmx):
+    _ticket(con, tid)
+    try:
+        core.remove_ticket_part(con, tid, pid)
+    except (core.RuleError, inventory.ValidationError, inventory.NotFound) as e:
+        return _ticket_result(con, render, tid, form, {}, _notice("error", str(e)), htmx)
+    return _ticket_result(con, render, tid, form, None, _notice("success", "Part removed; stock returned."), htmx)
 
 
 # --- app -------------------------------------------------------------------
@@ -472,6 +496,16 @@ def create_app(data_dir, shop_name="LabLord"):
     def ticket_delete(tid):
         with conn() as c:
             return handle(act_ticket_delete, c, render, tid, htmx())
+
+    @app.post("/tickets/<tid:int>/parts")
+    def ticket_part_add(tid):
+        with conn() as c:
+            return handle(act_ticket_part_add, c, render, tid, form(), htmx())
+
+    @app.post("/tickets/<tid:int>/parts/<pid:int>/delete")
+    def ticket_part_remove(tid, pid):
+        with conn() as c:
+            return handle(act_ticket_part_remove, c, render, tid, pid, form(), htmx())
 
     # --- inventory routes (handlers in web/inventory.py) --------------------
 

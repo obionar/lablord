@@ -1,4 +1,4 @@
-from . import db
+from . import db, inventory
 
 
 class RuleError(Exception):
@@ -58,6 +58,8 @@ def delete_customer(con, cid, cascade=False):
     get_customer(con, cid)
     with con:
         if cascade:
+            for t in con.execute("SELECT id, closed FROM tickets WHERE customer_id=?", (cid,)).fetchall():
+                _restore_parts_if_open(con, t)
             con.execute("DELETE FROM tickets WHERE customer_id=?", (cid,))
         con.execute("DELETE FROM customers WHERE id=?", (cid,))
 
@@ -128,9 +130,66 @@ def update_prices(con, tid, parts_cents, repair_cents):
 
 
 def delete_ticket(con, tid):
-    get_ticket(con, tid)
+    t = get_ticket(con, tid)
     with con:
+        _restore_parts_if_open(con, t)
         con.execute("DELETE FROM tickets WHERE id=?", (tid,))
+
+
+def _restore_parts_if_open(con, t):
+    """Open ticket = work never finished: its parts go back to stock. Caller owns the transaction."""
+    if not t["closed"]:
+        for row in con.execute("SELECT component_id, quantity FROM ticket_parts WHERE ticket_id=?", (t["id"],)).fetchall():
+            inventory._move_stock(con, row["component_id"], row["quantity"])
+
+
+# --- ticket parts ----------------------------------------------------------
+
+def list_ticket_parts(con, tid):
+    get_ticket(con, tid)
+    return con.execute(
+        "SELECT tp.component_id, tp.quantity, c.name, c.value, c.package "
+        "FROM ticket_parts tp JOIN components c ON c.id=tp.component_id "
+        "WHERE tp.ticket_id=? ORDER BY c.name COLLATE NOCASE, c.id", (tid,)
+    ).fetchall()
+
+
+def _parts_editable(con, tid):
+    t = get_ticket(con, tid)
+    if prices_locked(t):
+        raise RuleError("parts are locked while the ticket is closed and paid")
+    return t
+
+
+def add_ticket_part(con, tid, pid, qty=1):
+    _parts_editable(con, tid)
+    if not inventory._valid_id(pid):
+        raise inventory.NotFound(f"part {pid}")
+    qty = inventory._quantity(qty)
+    if qty == 0:
+        raise inventory.ValidationError("Quantity must be at least 1.", "quantity")
+    with con:
+        row = con.execute("SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid)).fetchone()
+        if row and row["quantity"] + qty > inventory.MAX_QUANTITY:
+            raise inventory.ValidationError(f"Quantity cannot exceed {inventory.MAX_QUANTITY}.", "quantity")
+        inventory._move_stock(con, pid, -qty)
+        con.execute(
+            "INSERT INTO ticket_parts (ticket_id, component_id, quantity) VALUES (?,?,?) "
+            "ON CONFLICT(ticket_id, component_id) DO UPDATE SET quantity=quantity+excluded.quantity",
+            (tid, pid, qty),
+        )
+
+
+def remove_ticket_part(con, tid, pid):
+    _parts_editable(con, tid)
+    if not inventory._valid_id(pid):
+        raise inventory.NotFound(f"part {pid}")
+    row = con.execute("SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid)).fetchone()
+    if row is None:
+        raise inventory.NotFound(f"part {pid} on ticket {tid}")
+    with con:
+        con.execute("DELETE FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid))
+        inventory._move_stock(con, pid, row["quantity"])
 
 
 def _like_pattern(search):

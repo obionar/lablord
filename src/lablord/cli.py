@@ -114,6 +114,10 @@ def _build_parser():
     g.add_argument("--status", choices=["open", "closed"]); g.add_argument("--picked-up", choices=["yes", "no"])
     g.add_argument("--paid", choices=["yes", "no"]); g.add_argument("--repaired", choices=["yes", "no"])
     p = tick.add_parser("delete"); p.add_argument("id", type=int)
+    tp = tick.add_parser("parts").add_subparsers(dest="parts_action", required=True)
+    p = tp.add_parser("list"); p.add_argument("id", type=int); p.add_argument("--json", action="store_true")
+    p = tp.add_parser("add"); p.add_argument("id", type=int); p.add_argument("--part", type=int, required=True); p.add_argument("--qty", type=int, default=1)
+    p = tp.add_parser("remove"); p.add_argument("id", type=int); p.add_argument("--part", type=int, required=True)
 
     parts = sub.add_parser("parts").add_subparsers(dest="action", required=True)
     p = parts.add_parser("list")
@@ -204,7 +208,22 @@ def _dispatch(con, args):
             core.delete_customer(con, args.id, cascade=args.cascade)
             print(f"customer {args.id} deleted")
     elif cmd == "tickets":
-        if action == "list":
+        if action == "parts":
+            pa = args.parts_action
+            if pa == "list":
+                rows = _rows(core.list_ticket_parts(con, args.id))
+                _emit(args, rows, _table(
+                    ["Part", "Name", "Value", "Package", "Qty"],
+                    [6, 32, 18, 16, 6],
+                    [(r["component_id"], r["name"], r["value"], r["package"], r["quantity"]) for r in rows],
+                ) if rows else "(no parts used)")
+            elif pa == "add":
+                core.add_ticket_part(con, args.id, args.part, args.qty)
+                print(f"ticket {args.id}: part {args.part} x{args.qty}")
+            elif pa == "remove":
+                core.remove_ticket_part(con, args.id, args.part)
+                print(f"ticket {args.id}: part {args.part} removed")
+        elif action == "list":
             rows = _ticket_rows(core.list_tickets(con, search=args.search, status=args.status,
                          picked_up=1 if args.picked_up else None, paid=0 if args.unpaid else None, customer_id=args.customer))
             _emit(args, rows, "\n".join(_ticket_line(t) for t in rows) or "(no tickets)")

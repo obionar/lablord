@@ -265,6 +265,9 @@ def adjust_quantity(con, cid, delta):
 def delete_component(con, cid):
     if not _valid_id(cid):
         raise NotFound(f"part {cid}")
+    used = con.execute("SELECT COUNT(*) FROM ticket_parts WHERE component_id=?", (cid,)).fetchone()[0]
+    if used:
+        raise ValidationError(f"Part is used in {used} ticket(s); remove it from them first.", "form")
     with con:
         cur = con.execute("DELETE FROM components WHERE id=?", (cid,))
     if cur.rowcount == 0:
