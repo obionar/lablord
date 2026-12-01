@@ -96,11 +96,6 @@ def page_customers(con, render, q="", notice=None):
     return Result(200, render("customers_list.html", customers=rows, q=q, notice=notice, truncated=truncated))
 
 
-def frag_customers(con, render, q=""):
-    rows, truncated = _capped(core.list_customers(con, q or None, limit=501))
-    return Result(200, render("_customers_results.html", customers=rows, q=q, truncated=truncated))
-
-
 def page_customer_new(con, render):
     return Result(200, render("customer_form.html", customer=None, data={}, errors={}, notice=None, tickets=[]))
 
@@ -119,13 +114,6 @@ def page_tickets(con, render, q="", status="", picked="", paid="", customer=None
     rows, truncated = _capped(core.list_tickets(con, q or None, status or None, pu, pd, customer, limit=501))
     return Result(200, render("tickets_list.html", tickets=rows, q=q, status=status,
                               picked=picked, paid=paid, customer=customer, notice=notice, truncated=truncated))
-
-
-def frag_tickets(con, render, q="", status="", picked="", paid="", customer=None):
-    pu = {"yes": 1, "no": 0}.get(picked)
-    pd = {"yes": 1, "no": 0}.get(paid)
-    rows, truncated = _capped(core.list_tickets(con, q or None, status or None, pu, pd, customer, limit=501))
-    return Result(200, render("_tickets_results.html", tickets=rows, truncated=truncated))
 
 
 def page_ticket_new(con, render, customer_id=None):
@@ -180,7 +168,7 @@ def act_customer_create(con, render, form, htmx):
                                   notice=_notice("error", "Name is required."), tickets=[]))
     fields = {k: form.get(k) for k in core.CUSTOMER_FIELDS if k != "name"}
     cid = core.add_customer(con, name, **fields)
-    return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": f"/customers/{cid}"})
+    return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": f"/customers/{cid}?saved=1"})
 
 
 def act_customer_save(con, render, cid, form, htmx):
@@ -228,7 +216,7 @@ def act_ticket_create(con, render, form, htmx):
         if htmx:
             return Result(200, render("_ticket_form.html", **kw) + render("_notice_oob.html", notice=kw["notice"]))
         return Result(200, render("ticket_form.html", **kw))
-    return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": f"/tickets/{tid}"})
+    return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": f"/tickets/{tid}?saved=1"})
 
 
 def act_ticket_save(con, render, tid, form, htmx):
@@ -412,11 +400,6 @@ def create_app(data_dir, shop_name="LabLord"):
         with conn() as c:
             return handle(page_customers, c, render, q, notice)
 
-    @app.get("/customers/search")
-    def customers_search():
-        with conn() as c:
-            return handle(frag_customers, c, render, query().get("q", ""))
-
     @app.get("/customers/new")
     def customer_new():
         with conn() as c:
@@ -451,14 +434,6 @@ def create_app(data_dir, shop_name="LabLord"):
             return handle(page_tickets, c, render, q.get("q", ""), q.get("status", ""),
                           q.get("picked", ""), q.get("paid", ""),
                           _int_or_none(q.get("customer")), notice)
-
-    @app.get("/tickets/search")
-    def tickets_search():
-        q = query()
-        with conn() as c:
-            return handle(frag_tickets, c, render, q.get("q", ""), q.get("status", ""),
-                          q.get("picked", ""), q.get("paid", ""),
-                          _int_or_none(q.get("customer")))
 
     @app.get("/tickets/new")
     def ticket_new():

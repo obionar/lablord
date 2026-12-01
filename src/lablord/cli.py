@@ -334,6 +334,7 @@ def _dispatch(con, args):
             print(f"pending repairs:  {s['pending_repairs']}")
             print(f"pending payments: {s['pending_payments']}")
             print(f"repair rate:      {rate} ({s['repaired_yes']} yes / {s['repaired_no']} no)")
+            print(f"out of stock:     {s['out_of_stock']}")
     elif cmd == "export":
         export.export(con, args.out)
     elif cmd == "seed":

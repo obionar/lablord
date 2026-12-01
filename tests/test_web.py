@@ -63,7 +63,7 @@ class Pages(Base):
 
     def test_customers_search_is_instant_with_find_fallback(self):
         r = web.page_customers(self.con, self.render)
-        self.assertIn('hx-trigger="keyup changed delay:150ms"', r.body)
+        self.assertIn('hx-trigger="input changed delay:150ms, search"', r.body)
         self.assertIn(">Find</button>", r.body)
         self.assertNotIn(">Search</button>", r.body)
 
@@ -104,8 +104,20 @@ class Pages(Base):
         self.assertNotIn("<script>x</script>", r.body)
 
     def test_search(self):
-        r = web.frag_tickets(self.con, self.render, q="phone")
+        r = web.page_tickets(self.con, self.render, q="phone")
         self.assertIn("ms-table--link-rows", r.body)
+
+    def test_live_search_targets_page_url(self):
+        # hx-select needs the results wrapper and status in the response, so the
+        # live-search URL must be the page, not a bare fragment endpoint.
+        r = web.page_tickets(self.con, self.render)
+        self.assertIn('hx-get="/tickets/"', r.body)
+        self.assertIn('hx-select="#tickets-results > *"', r.body)
+        self.assertIn('id="tickets-status"', r.body)
+        r = web.page_customers(self.con, self.render)
+        self.assertIn('hx-get="/customers/"', r.body)
+        self.assertIn('hx-select="#customers-results > *"', r.body)
+        self.assertIn('id="customers-status"', r.body)
 
     def test_invalid_status_ignored(self):
         self.assertEqual(len(core.list_tickets(self.con, status="bogus")), 6)
@@ -140,10 +152,12 @@ class Polish(Base):
         self.assertIn('Customers <span class="ms-muted">(4)</span>', r.body)
         self.assertIn('id="customers-status"', r.body)
 
-    def test_clear_buttons_when_filtered(self):
-        self.assertNotIn(">Clear</a>", web.page_tickets(self.con, self.render).body)
+    def test_clear_buttons_always_visible(self):
+        # Live search swaps only the results, so Clear cannot depend on the
+        # filter state rendered with the form.
+        self.assertIn(">Clear</a>", web.page_tickets(self.con, self.render).body)
         self.assertIn(">Clear</a>", web.page_tickets(self.con, self.render, q="phone").body)
-        self.assertNotIn(">Clear</a>", web.page_customers(self.con, self.render).body)
+        self.assertIn(">Clear</a>", web.page_customers(self.con, self.render).body)
         self.assertIn(">Clear</a>", web.page_customers(self.con, self.render, q="ada").body)
 
     def test_ticket_meta_line(self):

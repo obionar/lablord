@@ -448,16 +448,16 @@ class MergeHardening(Base):
     def test_repair_forms_utf8_recode(self):
         status, headers, _ = self.post("/customers/new", {"name": "Ωmega µF"})
         self.assertEqual(status, 303)
-        cid = int(headers["location"].rstrip("/").split("/")[-1])
+        cid = int(headers["location"].split("?")[0].rstrip("/").split("/")[-1])
         self.assertEqual(repair_core.get_customer(self.con, cid)["name"], "Ωmega µF")
         status, headers, _ = self.post("/tickets/new", {"customer": str(cid), "reported_issue": "µF fault Ω"})
         self.assertEqual(status, 303)
-        tid = int(headers["location"].rstrip("/").split("/")[-1])
+        tid = int(headers["location"].split("?")[0].rstrip("/").split("/")[-1])
         self.assertEqual(repair_core.get_ticket(self.con, tid)["reported_issue"], "µF fault Ω")
 
     def test_repair_search_utf8(self):
         repair_core.add_customer(self.con, "Ωmega")
-        status, _, body = self.get("/customers/search?q=" + quote("Ω"))
+        status, _, body = self.get("/customers/?q=" + quote("Ω"))
         self.assertEqual(status, 200)
         self.assertIn("Ωmega", body)
 
