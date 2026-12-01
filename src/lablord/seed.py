@@ -1,14 +1,66 @@
 from . import core
 
+CATEGORIES = [
+    (1, "Resistors", "Through-hole and SMD fixed resistors."),
+    (2, "Capacitors", "Ceramic, electrolytic, and film capacitors."),
+    (3, "Transistors", "Small-signal and power transistors."),
+    (4, "Diodes", "Rectifiers, signal diodes, and Zeners."),
+    (5, "Integrated circuits", "Op-amps, microcontrollers, and logic."),
+    (6, "Connectors", "Headers, receptacles, and wire connectors."),
+    (7, "Hardware", "Fasteners, standoffs, and enclosure parts."),
+]
+
+LOCATIONS = [
+    (1, "Drawer A1", "Resistor cabinet, top drawer."),
+    (2, "Drawer A2", "Resistor cabinet, lower drawer."),
+    (3, "Drawer B1", "Capacitor cabinet."),
+    (4, "Shelf C", "Connectors and larger parts."),
+    (5, "Bin D", "Semiconductors and small signal parts."),
+    (6, "Cabinet E", "ICs, power parts, and hardware."),
+]
+
+# name, category_id, location_id, quantity, value, package, notes, datasheet_url
+COMPONENTS = [
+    ("10 kΩ resistor", 1, 1, 240, "10 kΩ", "0805", "1% thin film", None),
+    ("4.7 kΩ resistor", 1, 1, 180, "4.7 kΩ", "0805", "1% thin film", None),
+    ("100 Ω resistor", 1, 2, 95, "100 Ω", "0603", "5%", None),
+    ("1 MΩ resistor", 1, 2, 0, "1 MΩ", "0805", "Out of stock; reorder with next Mouser order.", None),
+    ("10 kΩ trimmer", 1, 1, 15, "10 kΩ", "3296W", "Multi-turn, top adjust.", None),
+    ("100 nF ceramic capacitor", 2, 3, 140, "100 nF", "0603", "50 V X7R", None),
+    ("10 µF electrolytic capacitor", 2, 3, 36, "10 µF", "radial 5 mm", "25 V", None),
+    ("470 µF electrolytic capacitor", 2, 4, 12, "470 µF", "radial 10 mm", "35 V, low ESR", None),
+    ("1 µF ceramic capacitor", 2, 3, 0, "1 µF", "0805", "16 V; out of stock.", None),
+    ("Ferrite bead", 2, 3, 22, "600 Ω @ 100 MHz", "0805", None, None),
+    ("2N3904", 3, 5, 8, "NPN", "TO-92", "Small signal; low stock.", "https://example.com/2n3904"),
+    ("2N2222", 3, 5, 41, "NPN", "TO-92", None, None),
+    ("BC547", 3, 5, 64, "NPN", "TO-92", None, None),
+    ("IRF540N", 3, 6, 6, "N-channel MOSFET", "TO-220", "100 V, 33 A", "https://example.com/irf540n"),
+    ("1N4148", 4, 5, 186, "switching diode", "DO-35", None, None),
+    ("1N4007", 4, 5, 120, "rectifier", "DO-41", "1000 V, 1 A", None),
+    ("NE5532P", 5, 6, 41, "dual op-amp", "DIP-8", "Low noise", "https://example.com/ne5532"),
+    ("LM358", 5, 6, 25, "dual op-amp", "DIP-8", None, None),
+    ("ATmega328P", 5, 6, 4, "8-bit AVR", "DIP-28", "Arduino bootloader", "https://example.com/atmega328p"),
+    ("ESP32-WROOM-32", 5, 6, 0, "Wi-Fi MCU", "module", "3.3 V; out of stock.", "https://example.com/esp32"),
+    ("USB-C receptacle", 6, 4, 18, "16-pin", "SMD", "Power and data.", None),
+    ("JST-XH 2-pin", 6, 4, 50, "2.5 mm", "through-hole", None, None),
+    ("2.54 mm pin header", 6, 4, 300, "40-pin strip", "through-hole", "Break to length.", None),
+    ("M3 hex nut", 7, 2, 85, "steel", "M3", "Zinc plated.", None),
+    ("M3 10 mm screw", 7, 2, 120, "steel", "M3 × 10", "Socket head.", None),
+    ("Heat-shrink tubing 2 mm", 7, 6, 30, "2:1", "1 m", "Black.", None),
+    ("Uncategorized probe tip", None, 5, 3, None, None, "Test part with no category.", None),
+    ("Spare enclosure", 7, None, 2, "ABS", "100 × 60 × 25 mm", "Unplaced; needs a shelf.", None),
+]
+
 
 def seed(con, force=False):
-    existing = con.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
-    existing += con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
-    if existing and not force:
-        raise core.RuleError("database is not empty; use --force to reseed")
+    tables = ("ticket_parts", "tickets", "customers", "components", "categories", "locations")
+    if not force:
+        for table in tables:
+            if con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
+                raise core.RuleError("database is not empty; use --force to reseed")
     with con:
-        con.execute("DELETE FROM tickets")
-        con.execute("DELETE FROM customers")
+        for table in tables:
+            con.execute(f"DELETE FROM {table}")
 
     ada = core.add_customer(con, "Ada Lovelace", phone="555-0101", mail="ada@example.test", location="London")
     grace = core.add_customer(con, "Grace Hopper", phone="555-0102", mail="grace@example.test", location="New York")
@@ -44,3 +96,13 @@ def seed(con, force=False):
     # closed, repaired no
     t6 = core.create_ticket(con, alan, device_type="monitor", brand="Acme", model="M6", serial="SN-006", reported_issue="flicker")
     core.set_status(con, t6, "closed")
+
+    with con:
+        con.executemany("INSERT INTO categories (id, name, notes) VALUES (?,?,?)", CATEGORIES)
+        con.executemany("INSERT INTO locations (id, name, notes) VALUES (?,?,?)", LOCATIONS)
+        con.executemany(
+            "INSERT INTO components (name, category_id, location_id, quantity, value, package, notes, datasheet_url) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            COMPONENTS,
+        )
+    return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}

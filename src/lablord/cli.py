@@ -3,7 +3,7 @@ import json
 import sqlite3
 import sys
 
-from . import core, db, export, money, seed
+from . import core, db, export, inventory, money, seed
 
 
 def _rows(rows):
@@ -37,8 +37,52 @@ def _ticket_line(t):
     return f"{t['id']:>4}  {t['status']:<6} {flags}  {name:<18} {t['device_type'] or '':<10} {money.format_cents(total):>9}"
 
 
+def _cell(value, width):
+    text = "" if value is None else str(value)
+    if len(text) > width:
+        text = text[: width - 1] + "…"
+    return text.ljust(width)
+
+
+def _table(headers, widths, rows):
+    lines = ["  ".join(_cell(h, w) for h, w in zip(headers, widths)).rstrip()]
+    lines.append("  ".join("-" * w for w in widths))
+    for row in rows:
+        lines.append("  ".join(_cell(v, w) for v, w in zip(row, widths)).rstrip())
+    return "\n".join(lines)
+
+
+def _parts_table(rows):
+    return _table(
+        ["ID", "Name", "Value", "Package", "Qty", "Category", "Location"],
+        [4, 32, 18, 16, 6, 20, 18],
+        [(r["id"], r["name"], r["value"], r["package"], r["quantity"],
+          r["category_name"], r["location_name"]) for r in rows],
+    )
+
+
+def _named_table(rows):
+    return _table(
+        ["ID", "Name", "Parts"],
+        [4, 32, 6],
+        [(r["id"], r["name"], r["part_count"]) for r in rows],
+    )
+
+
+def _confirm(label, args):
+    if getattr(args, "yes", False):
+        return True
+    if not sys.stdin.isatty():
+        raise inventory.ValidationError(f"{label}: pass --yes to confirm in non-interactive mode.")
+    answer = input(f"Delete {label}? [y/N] ")
+    if answer.strip().lower() in ("y", "yes"):
+        return True
+    print("cancelled")
+    return False
+
+
 def _build_parser():
-    parser = argparse.ArgumentParser(prog="lablord", description="LabLord — repair-shop manager.")
+    parser = argparse.ArgumentParser(prog="lablord", description="LabLord — repair-shop manager with parts inventory.")
     parser.add_argument("--data-dir", metavar="PATH", help="data directory (default: app data/)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -71,11 +115,67 @@ def _build_parser():
     g.add_argument("--paid", choices=["yes", "no"]); g.add_argument("--repaired", choices=["yes", "no"])
     p = tick.add_parser("delete"); p.add_argument("id", type=int)
 
+    parts = sub.add_parser("parts").add_subparsers(dest="action", required=True)
+    p = parts.add_parser("list")
+    p.add_argument("--search")
+    p.add_argument("--category", help="category id, name, or 'none'")
+    p.add_argument("--location", help="location id, name, or 'none'")
+    p.add_argument("--stock", choices=["in", "out"])
+    p.add_argument("--limit", type=int, default=200, help="0 means no limit")
+    p.add_argument("--json", action="store_true")
+    p = parts.add_parser("add")
+    p.add_argument("--name", required=True)
+    p.add_argument("--category", help="category id, name, or 'none'")
+    p.add_argument("--location", help="location id, name, or 'none'")
+    p.add_argument("--qty", type=int, default=0)
+    for f in ("value", "package", "notes", "datasheet"):
+        p.add_argument(f"--{f}")
+    p = parts.add_parser("show")
+    p.add_argument("id", type=int)
+    p.add_argument("--json", action="store_true")
+    p = parts.add_parser("edit")
+    p.add_argument("id", type=int)
+    for f in ("name", "category", "location", "value", "package", "notes", "datasheet"):
+        p.add_argument(f"--{f}")
+    p = parts.add_parser("adjust")
+    p.add_argument("id", type=int)
+    p.add_argument("delta", type=int)
+    p = parts.add_parser("delete")
+    p.add_argument("id", type=int)
+    p.add_argument("--yes", action="store_true")
+
+    for name, label in (("categories", "Category"), ("locations", "Location")):
+        group = sub.add_parser(name).add_subparsers(dest="action", required=True)
+        p = group.add_parser("list")
+        p.add_argument("--json", action="store_true")
+        p = group.add_parser("add")
+        p.add_argument("--name", required=True)
+        p.add_argument("--notes")
+        p = group.add_parser("show")
+        p.add_argument("id", type=int)
+        p.add_argument("--json", action="store_true")
+        p = group.add_parser("edit")
+        p.add_argument("id", type=int)
+        p.add_argument("--name")
+        p.add_argument("--notes")
+        p = group.add_parser("delete")
+        p.add_argument("id", type=int)
+        p.add_argument("--yes", action="store_true")
+
     p = sub.add_parser("stats"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("export"); p.add_argument("--out")
     p = sub.add_parser("seed"); p.add_argument("--force", action="store_true")
     p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8000)
     return parser
+
+
+def _show_part(con, table, rid, json_output):
+    getter = inventory.get_component if table == "components" else inventory.get_category if table == "categories" else inventory.get_location
+    row = dict(getter(con, rid))
+    if json_output:
+        print(json.dumps(row, ensure_ascii=False, indent=2))
+    else:
+        print("\n".join(f"{k}: {v if v is not None else ''}" for k, v in row.items()))
 
 
 def _dispatch(con, args):
@@ -143,6 +243,69 @@ def _dispatch(con, args):
         elif action == "delete":
             core.delete_ticket(con, args.id)
             print(f"ticket {args.id} deleted")
+    elif cmd == "parts":
+        if action == "list":
+            limit = None if args.limit == 0 else args.limit
+            rows = _rows(inventory.list_components(con, search=args.search, category=args.category,
+                                                   location=args.location, stock=args.stock, limit=limit))
+            _emit(args, rows, _parts_table(rows) if rows else "(no parts)")
+        elif action == "add":
+            cid = inventory.create_component(con, args.name, category=args.category, location=args.location,
+                                             quantity=args.qty, value=args.value, package=args.package,
+                                             notes=args.notes, datasheet_url=args.datasheet)
+            print(f"part {cid}")
+        elif action == "show":
+            _show_part(con, "components", args.id, args.json)
+        elif action == "edit":
+            mapping = {"name": "name", "category": "category", "location": "location",
+                       "value": "value", "package": "package", "notes": "notes",
+                       "datasheet_url": "datasheet"}
+            changes = {col: getattr(args, attr) for col, attr in mapping.items() if getattr(args, attr) is not None}
+            if not changes:
+                raise inventory.ValidationError("No fields to change.")
+            inventory.update_component(con, args.id, **changes)
+            print(f"part {args.id} updated")
+        elif action == "adjust":
+            old = inventory.get_component(con, args.id)["quantity"]
+            new = inventory.adjust_quantity(con, args.id, args.delta)
+            print(f"part {args.id}: {old} -> {new}")
+        elif action == "delete":
+            part = inventory.get_component(con, args.id)
+            if not _confirm(f"part {args.id} ({part['name']})", args):
+                return 0
+            inventory.delete_component(con, args.id)
+            print(f"part {args.id} deleted")
+    elif cmd in ("categories", "locations"):
+        is_cat = cmd == "categories"
+        label = "Category" if is_cat else "Location"
+        list_fn = inventory.list_categories if is_cat else inventory.list_locations
+        get_fn = inventory.get_category if is_cat else inventory.get_location
+        add_fn = inventory.create_category if is_cat else inventory.create_location
+        edit_fn = inventory.update_category if is_cat else inventory.update_location
+        del_fn = inventory.delete_category if is_cat else inventory.delete_location
+        if action == "list":
+            rows = _rows(list_fn(con))
+            _emit(args, rows, _named_table(rows) if rows else f"(no {cmd})")
+        elif action == "add":
+            rid = add_fn(con, args.name, notes=args.notes)
+            print(f"{label.lower()} {rid}")
+        elif action == "show":
+            _show_part(con, cmd, args.id, args.json)
+        elif action == "edit":
+            changes = {k: getattr(args, k) for k in ("name", "notes") if getattr(args, k) is not None}
+            if not changes:
+                raise inventory.ValidationError("No fields to change.")
+            edit_fn(con, args.id, **changes)
+            print(f"{label.lower()} {args.id} updated")
+        elif action == "delete":
+            row = get_fn(con, args.id)
+            count = row["part_count"]
+            if count:
+                print(f"{count} part(s) will become {'uncategorized' if is_cat else 'unplaced'}.")
+            if not _confirm(f"{label.lower()} {args.id} ({row['name']})", args):
+                return 0
+            del_fn(con, args.id)
+            print(f"{label.lower()} {args.id} deleted")
     elif cmd == "stats":
         s = core.stats(con)
         if args.json:
@@ -155,10 +318,9 @@ def _dispatch(con, args):
     elif cmd == "export":
         export.export(con, args.out)
     elif cmd == "seed":
-        seed.seed(con, force=args.force)
-        nc = con.execute("SELECT COUNT(*) FROM customers").fetchone()[0]
-        nt = con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
-        print(f"seeded {nc} customers, {nt} tickets")
+        counts = seed.seed(con, force=args.force)
+        print(f"seeded {counts['customers']} customers, {counts['tickets']} tickets, "
+              f"{counts['categories']} categories, {counts['locations']} locations, {counts['components']} parts")
     return 0
 
 
@@ -184,7 +346,8 @@ def main(argv=None, default_data_dir=None):
     try:
         con = db.connect(data_dir)
         return _dispatch(con, args)
-    except (core.RuleError, ValueError, OSError, sqlite3.Error, RuntimeError) as e:
+    except (core.RuleError, inventory.ValidationError, inventory.NotFound,
+            ValueError, OSError, sqlite3.Error, RuntimeError, OverflowError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     finally:

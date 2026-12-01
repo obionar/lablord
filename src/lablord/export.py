@@ -3,7 +3,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from . import db
+from . import db, inventory
 
 
 def _write_atomic(path, text):
@@ -22,19 +22,24 @@ def _write_atomic(path, text):
 
 
 def export(con, out=None):
+    if out:
+        target = Path(out).resolve()
+        db_file = con.execute("PRAGMA database_list").fetchone()[2]
+        if db_file and target == Path(db_file).resolve():
+            raise ValueError("refusing to overwrite the live database; choose a different --out path")
     con.execute("BEGIN")
     try:
         if out and Path(out).suffix == ".sql":
             text = "\n".join(con.iterdump()) + f"\nPRAGMA user_version={db.SCHEMA_VERSION};\n"
         else:
-            data = {
-                "customers": [dict(r) for r in con.execute("SELECT * FROM customers ORDER BY id")],
-                "tickets": [dict(r) for r in con.execute("SELECT * FROM tickets ORDER BY id")],
-            }
-            text = json.dumps(data, indent=2) + "\n"
+            data = inventory.export_data(con)
+            for table, order in (("customers", "id"), ("tickets", "id"), ("ticket_parts", "ticket_id, component_id")):
+                data[table] = [dict(r) for r in con.execute(f"SELECT * FROM {table} ORDER BY {order}")]
+            text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     finally:
         con.commit()
     if out:
         _write_atomic(out, text)
+        print(f"wrote {out}")
     else:
         print(text, end="")
