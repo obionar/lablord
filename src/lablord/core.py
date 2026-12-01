@@ -259,4 +259,5 @@ def stats(con):
         "repaired_yes": yes,
         "repaired_no": no,
         "repair_rate": yes / (yes + no) if yes + no else None,
+        "out_of_stock": count("SELECT COUNT(*) FROM components WHERE quantity=0"),
     }

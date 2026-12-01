@@ -5,17 +5,17 @@
 <section class="ms-panel">
 <div class="ms-panel__header"><h2>Find parts</h2></div>
 <div class="ms-panel__body">
-<form method="get" action="/" role="search" class="ms-toolbar ms-toolbar--stacked"
-      hx-get="/" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit" hx-select-oob="#parts-status">
+<form method="get" action="/parts/" role="search" class="ms-toolbar ms-toolbar--stacked"
+      hx-get="/parts/" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit" hx-select-oob="#parts-status">
 <div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-sr-only" for="q">Search parts</label><input id="q" name="q" type="search" placeholder="name, value, package, location…" value="{{ q }}" maxlength="500" hx-get="/" hx-trigger="input changed delay:250ms, search" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"></div>
+<div class="ms-field"><label class="ms-sr-only" for="q">Search parts</label><input id="q" name="q" type="search" placeholder="name, value, package, location…" value="{{ q }}" maxlength="500" hx-get="/parts/" hx-trigger="input changed delay:250ms, search" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"></div>
 <button class="ms-button ms-button--primary" type="submit">Find</button>
 </div>
 <div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-sr-only" for="category">Category</label><select id="category" name="category" hx-get="/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">All categories</option>{% for c in categories %}<option value="{{ c.id }}" {% if category == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}<option value="none" {% if category == "none" %}selected{% endif %}>Uncategorized</option></select></div>
-<div class="ms-field"><label class="ms-sr-only" for="location">Location</label><select id="location" name="location" hx-get="/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">All locations</option>{% for l in locations %}<option value="{{ l.id }}" {% if location == l.id %}selected{% endif %}>{{ l.name }}</option>{% endfor %}<option value="none" {% if location == "none" %}selected{% endif %}>Unplaced</option></select></div>
-<div class="ms-field"><label class="ms-sr-only" for="stock">Stock</label><select id="stock" name="stock" hx-get="/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">Any stock</option><option value="in" {% if stock == "in" %}selected{% endif %}>In stock</option><option value="out" {% if stock == "out" %}selected{% endif %}>Out of stock</option></select></div>
-<a class="ms-button ms-button--quiet" href="/">Clear</a>
+<div class="ms-field"><label class="ms-sr-only" for="category">Category</label><select id="category" name="category" hx-get="/parts/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">All categories</option>{% for c in categories %}<option value="{{ c.id }}" {% if category == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}<option value="none" {% if category == "none" %}selected{% endif %}>Uncategorized</option></select></div>
+<div class="ms-field"><label class="ms-sr-only" for="location">Location</label><select id="location" name="location" hx-get="/parts/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">All locations</option>{% for l in locations %}<option value="{{ l.id }}" {% if location == l.id %}selected{% endif %}>{{ l.name }}</option>{% endfor %}<option value="none" {% if location == "none" %}selected{% endif %}>Unplaced</option></select></div>
+<div class="ms-field"><label class="ms-sr-only" for="stock">Stock</label><select id="stock" name="stock" hx-get="/parts/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">Any stock</option><option value="in" {% if stock == "in" %}selected{% endif %}>In stock</option><option value="out" {% if stock == "out" %}selected{% endif %}>Out of stock</option></select></div>
+<a class="ms-button ms-button--quiet" href="/parts/">Clear</a>
 </div>
 </form>
 </div>

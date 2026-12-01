@@ -98,7 +98,7 @@ def page_customers(con, render, q="", notice=None):
 
 def frag_customers(con, render, q=""):
     rows, truncated = _capped(core.list_customers(con, q or None, limit=501))
-    return Result(200, render("_customers_table.html", customers=rows, q=q, truncated=truncated))
+    return Result(200, render("_customers_results.html", customers=rows, q=q, truncated=truncated))
 
 
 def page_customer_new(con, render):
@@ -125,7 +125,7 @@ def frag_tickets(con, render, q="", status="", picked="", paid="", customer=None
     pu = {"yes": 1, "no": 0}.get(picked)
     pd = {"yes": 1, "no": 0}.get(paid)
     rows, truncated = _capped(core.list_tickets(con, q or None, status or None, pu, pd, customer, limit=501))
-    return Result(200, render("_tickets_table.html", tickets=rows, truncated=truncated))
+    return Result(200, render("_tickets_results.html", tickets=rows, truncated=truncated))
 
 
 def page_ticket_new(con, render, customer_id=None):

@@ -123,6 +123,52 @@ class Pages(Base):
         self.assertTrue(truncated)
 
 
+class Polish(Base):
+    def test_ticket_table_money_and_badges(self):
+        r = web.page_tickets(self.con, self.render)
+        self.assertIn("ms-badge", r.body)
+        self.assertIn(">unpaid</span>", r.body)
+        self.assertIn(">paid</span>", r.body)
+        self.assertIn(">picked up</span>", r.body)
+        self.assertIn("105.00", r.body)  # ticket 2: 45.00 + 60.00
+
+    def test_result_counts_and_live_status(self):
+        r = web.page_tickets(self.con, self.render)
+        self.assertIn('Tickets <span class="ms-muted">(6)</span>', r.body)
+        self.assertIn('id="tickets-status"', r.body)
+        r = web.page_customers(self.con, self.render)
+        self.assertIn('Customers <span class="ms-muted">(4)</span>', r.body)
+        self.assertIn('id="customers-status"', r.body)
+
+    def test_clear_buttons_when_filtered(self):
+        self.assertNotIn(">Clear</a>", web.page_tickets(self.con, self.render).body)
+        self.assertIn(">Clear</a>", web.page_tickets(self.con, self.render, q="phone").body)
+        self.assertNotIn(">Clear</a>", web.page_customers(self.con, self.render).body)
+        self.assertIn(">Clear</a>", web.page_customers(self.con, self.render, q="ada").body)
+
+    def test_ticket_meta_line(self):
+        r = web.page_ticket(self.con, self.render, 1)
+        self.assertIn("Created ", r.body)
+        self.assertIn("Updated ", r.body)
+
+    def test_delete_confirms_name_record(self):
+        r = web.page_ticket(self.con, self.render, 1)
+        self.assertIn("Delete ticket 1", r.body)
+        self.assertIn("Parts used return to stock", r.body)
+        r = web.page_customer(self.con, self.render, 1)
+        self.assertIn("Delete <strong>Ada Lovelace</strong>", r.body)
+
+    def test_dashboard_out_of_stock_link(self):
+        r = web.page_dashboard(self.con, self.render)
+        self.assertIn("Out of stock", r.body)
+        self.assertIn('href="/parts/?stock=out"', r.body)
+        self.assertIn("ms-panel--link", r.body)
+
+    def test_print_chrome_hidden(self):
+        r = web.page_ticket(self.con, self.render, 1)
+        self.assertIn("ms-no-print", r.body)
+
+
 class Actions(Base):
     def test_state_negotiation(self):
         h = web.act_ticket_state(self.con, self.render, 1, {"status": "closed"}, True)

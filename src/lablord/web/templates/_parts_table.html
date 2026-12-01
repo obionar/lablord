@@ -8,5 +8,5 @@
 </table>
 </div>
 {% else %}
-<div class="ms-panel__body"><p class="ms-empty">{% if empty_message %}{{ empty_message }}{% elif has_filters %}No parts match. <a href="/">Clear filters</a>.{% else %}No parts yet. <a href="/parts/new">Add the first part</a>.{% endif %}</p></div>
+<div class="ms-panel__body"><p class="ms-empty">{% if empty_message %}{{ empty_message }}{% elif has_filters %}No parts match. <a href="/parts/">Clear filters</a>.{% else %}No parts yet. <a href="/parts/new">Add the first part</a>.{% endif %}</p></div>
 {% endif %}

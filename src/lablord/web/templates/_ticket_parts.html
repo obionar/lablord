@@ -11,13 +11,13 @@
 <td>{{ p.value or '' }}</td>
 <td>{{ p.package or '' }}</td>
 <td class="ms-numeric">{{ p.quantity }}</td>
-<td><form method="post" action="/tickets/{{ ticket.id }}/parts/{{ p.component_id }}/delete" hx-post="/tickets/{{ ticket.id }}/parts/{{ p.component_id }}/delete" hx-target="#ticket-form" hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea"><button class="ms-button ms-button--quiet ms-button--small" type="submit" {% if locked %}disabled{% endif %}>Remove</button></form></td>
+<td><form class="ms-no-print" method="post" action="/tickets/{{ ticket.id }}/parts/{{ p.component_id }}/delete" hx-post="/tickets/{{ ticket.id }}/parts/{{ p.component_id }}/delete" hx-target="#ticket-form" hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea"><button class="ms-button ms-button--quiet ms-button--small" type="submit" {% if locked %}disabled{% endif %}>Remove</button></form></td>
 </tr>
 {% endfor %}
 </tbody>
 </table>
 {% else %}<p class="ms-empty">No parts used yet. Add one below.</p>{% endif %}
-<form class="ms-form" method="post" action="/tickets/{{ ticket.id }}/parts" hx-post="/tickets/{{ ticket.id }}/parts" hx-target="#ticket-form" hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea">
+<form class="ms-form ms-no-print" method="post" action="/tickets/{{ ticket.id }}/parts" hx-post="/tickets/{{ ticket.id }}/parts" hx-target="#ticket-form" hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea">
 <fieldset {% if locked %}disabled{% endif %}>
 <div class="ms-cluster ms-cluster--end">
 <div class="ms-field"><label class="ms-label" for="part_id">Part</label>

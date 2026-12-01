@@ -806,6 +806,21 @@
   .ms-notice--warning { border-color: var(--ms-warning); background: var(--ms-warning-bg); color: var(--ms-warning); }
   .ms-notice--success { border-color: var(--ms-success); background: var(--ms-success-bg); color: var(--ms-success); }
 
+  .ms-badge {
+    display: inline-block;
+    padding: 0 var(--ms-space-1);
+    border: var(--ms-line-width) solid var(--ms-line);
+    background: var(--ms-surface);
+    font-size: var(--ms-text-xs);
+    font-weight: 650;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .ms-badge--success { border-color: var(--ms-success); background: var(--ms-success-bg); color: var(--ms-success); }
+  .ms-badge--warning { border-color: var(--ms-warning); background: var(--ms-warning-bg); color: var(--ms-warning); }
+  .ms-badge--danger { border-color: var(--ms-danger); background: var(--ms-danger-bg); color: var(--ms-danger); }
+
   .ms-prose { max-width: var(--ms-measure); }
   .ms-prose p, .ms-prose li { line-height: 1.75; }
 
@@ -997,7 +1012,7 @@
   .ms-skip:focus { transform: translateY(0); }
 
   @media (forced-colors: active) {
-    .ms-button, .ms-panel, .ms-table-wrap, .ms-dialog, .ms-notice, .ms-empty, .ms-disclosure, input, select, textarea {
+    .ms-button, .ms-panel, .ms-table-wrap, .ms-dialog, .ms-notice, .ms-badge, .ms-empty, .ms-disclosure, input, select, textarea {
       border-color: CanvasText;
     }
 
@@ -1010,6 +1025,7 @@
     .ms-table th { background: Canvas; }
     .ms-table tbody tr:hover { background: Canvas; }
     .ms-notice--error, .ms-notice--warning, .ms-notice--success { background: Canvas; color: CanvasText; }
+    .ms-badge--success, .ms-badge--warning, .ms-badge--danger { background: Canvas; color: CanvasText; }
   }
 
   @media print {
@@ -1019,6 +1035,7 @@
     .ms-main { padding: 0; }
     .ms-panel, .ms-table-wrap { border-color: #000000; }
     .ms-panel__header, .ms-button--primary, .ms-tab[aria-selected="true"], .ms-tab[aria-current="page"], .ms-tab[aria-current="location"] { color: #000000; background: none; }
+    .ms-badge, .ms-badge--success, .ms-badge--warning, .ms-badge--danger { color: #000000; background: none; }
     body { background: #ffffff; color: #000000; }
     thead { display: table-header-group; }
     tr, img { break-inside: avoid; }

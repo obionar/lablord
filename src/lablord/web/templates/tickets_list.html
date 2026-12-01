@@ -8,19 +8,20 @@
 <form method="get" action="/tickets/" role="search" class="ms-toolbar ms-toolbar--stacked">
 {% if customer %}<input type="hidden" name="customer" value="{{ customer }}">{% endif %}
 <div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-sr-only" for="q">Search tickets</label><input id="q" name="q" type="search" placeholder="brand, model, customer…" value="{{ q }}" hx-get="/tickets/search" hx-trigger="keyup changed delay:150ms" hx-target="#tickets-table" hx-include="closest form"></div>
+<div class="ms-field"><label class="ms-sr-only" for="q">Search tickets</label><input id="q" name="q" type="search" placeholder="brand, model, customer…" value="{{ q }}" hx-get="/tickets/search" hx-trigger="keyup changed delay:150ms" hx-target="#tickets-results" hx-select="#tickets-results > *" hx-swap="innerHTML" hx-select-oob="#tickets-status" hx-include="closest form"></div>
 <button class="ms-button ms-button--primary" type="submit">Find</button>
 </div>
 <div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-sr-only" for="status">Status</label><select id="status" name="status" hx-get="/tickets/search" hx-trigger="change" hx-target="#tickets-table" hx-include="closest form"><option value="">Any status</option><option value="open" {% if status == "open" %}selected{% endif %}>Open</option><option value="closed" {% if status == "closed" %}selected{% endif %}>Closed</option></select></div>
-<div class="ms-field"><label class="ms-sr-only" for="picked">Picked up</label><select id="picked" name="picked" hx-get="/tickets/search" hx-trigger="change" hx-target="#tickets-table" hx-include="closest form"><option value="">Any pickup</option><option value="yes" {% if picked == "yes" %}selected{% endif %}>Picked up</option><option value="no" {% if picked == "no" %}selected{% endif %}>Not picked up</option></select></div>
-<div class="ms-field"><label class="ms-sr-only" for="paid">Payment</label><select id="paid" name="paid" hx-get="/tickets/search" hx-trigger="change" hx-target="#tickets-table" hx-include="closest form"><option value="">Any payment</option><option value="yes" {% if paid == "yes" %}selected{% endif %}>Paid</option><option value="no" {% if paid == "no" %}selected{% endif %}>Unpaid</option></select></div>
+<div class="ms-field"><label class="ms-sr-only" for="status">Status</label><select id="status" name="status" hx-get="/tickets/search" hx-trigger="change" hx-target="#tickets-results" hx-select="#tickets-results > *" hx-swap="innerHTML" hx-select-oob="#tickets-status" hx-include="closest form"><option value="">Any status</option><option value="open" {% if status == "open" %}selected{% endif %}>Open</option><option value="closed" {% if status == "closed" %}selected{% endif %}>Closed</option></select></div>
+<div class="ms-field"><label class="ms-sr-only" for="picked">Picked up</label><select id="picked" name="picked" hx-get="/tickets/search" hx-trigger="change" hx-target="#tickets-results" hx-select="#tickets-results > *" hx-swap="innerHTML" hx-select-oob="#tickets-status" hx-include="closest form"><option value="">Any pickup</option><option value="yes" {% if picked == "yes" %}selected{% endif %}>Picked up</option><option value="no" {% if picked == "no" %}selected{% endif %}>Not picked up</option></select></div>
+<div class="ms-field"><label class="ms-sr-only" for="paid">Payment</label><select id="paid" name="paid" hx-get="/tickets/search" hx-trigger="change" hx-target="#tickets-results" hx-select="#tickets-results > *" hx-swap="innerHTML" hx-select-oob="#tickets-status" hx-include="closest form"><option value="">Any payment</option><option value="yes" {% if paid == "yes" %}selected{% endif %}>Paid</option><option value="no" {% if paid == "no" %}selected{% endif %}>Unpaid</option></select></div>
+{% if q or status or picked or paid or customer %}<a class="ms-button ms-button--quiet" href="/tickets/">Clear</a>{% endif %}
 </div>
 </form>
 </div>
 </section>
-<section class="ms-panel ms-table-window">
-<div class="ms-panel__header"><h2>Tickets</h2><a class="ms-underline" href="/tickets/new">New repair</a></div>
-<div id="tickets-table">{% include "_tickets_table.html" %}</div>
+<p id="tickets-status" class="ms-sr-only" role="status" aria-live="polite">Tickets shown: {{ tickets|length }}{% if truncated %}+{% endif %}.</p>
+<section id="tickets-results" class="ms-panel ms-table-window">
+{% include "_tickets_results.html" %}
 </section>
 {% endblock %}

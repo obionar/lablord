@@ -16,6 +16,7 @@
 {% else %}
 <section class="ms-panel">
 <div class="ms-panel__header"><h2>Ticket {{ ticket.id }}</h2>{% if customer %}<a href="/customers/{{ customer.id }}">{{ customer.name }}</a>{% endif %}</div>
+<div class="ms-subbar"><span class="ms-subbar__meta">Created {{ ticket.created_at }} · Updated {{ ticket.updated_at }} UTC</span></div>
 <div class="ms-panel__body">
 <form class="ms-form" id="ticket-text" method="post" action="/tickets/{{ ticket.id }}" hx-post="/tickets/{{ ticket.id }}" hx-target="#ticket-form" hx-vals='{"section":"text"}' hx-include="#ticket-text input, #ticket-text textarea, #ticket-report textarea">
 <div class="ms-fields">{% include "_ticket_device_fields.html" %}</div>
@@ -42,7 +43,7 @@
 <div class="ms-field"><label class="ms-label" for="picked_up">Picked up</label><select id="picked_up" name="picked_up" {% if not ticket.closed %}disabled{% endif %}><option value="0" {% if not ticket.picked_up %}selected{% endif %}>no</option><option value="1" {% if ticket.picked_up %}selected{% endif %}>yes</option></select></div>
 <div class="ms-field"><label class="ms-label" for="paid">Paid</label><select id="paid" name="paid" {% if not ticket.closed %}disabled{% endif %}><option value="0" {% if not ticket.paid %}selected{% endif %}>no</option><option value="1" {% if ticket.paid %}selected{% endif %}>yes</option></select></div>
 <div class="ms-field"><label class="ms-label" for="repaired">Repaired</label><select id="repaired" name="repaired" {% if not ticket.closed %}disabled{% endif %}><option value="0" {% if not ticket.repaired %}selected{% endif %}>no</option><option value="1" {% if ticket.repaired %}selected{% endif %}>yes</option></select></div>
-<button class="ms-button ms-button--primary" type="submit">Apply state</button>
+<button class="ms-button ms-button--primary ms-no-print" type="submit">Apply state</button>
 </div>
 {% if not ticket.closed %}<p class="ms-help">Close the ticket to enable the toggles.</p>{% endif %}
 </form>
@@ -58,7 +59,7 @@
 <div class="ms-field"><label class="ms-label" for="parts">Parts</label><input id="parts" name="parts" inputmode="decimal" size="8" value="{{ parts }}"></div>
 <div class="ms-field"><label class="ms-label" for="repair">Repair</label><input id="repair" name="repair" inputmode="decimal" size="8" value="{{ repair }}"></div>
 <div class="ms-field"><label class="ms-label" for="total">Total</label><input id="total" inputmode="decimal" size="8" value="{{ total|cents }}" readonly aria-readonly="true"></div>
-<button class="ms-button ms-button--primary" type="submit">Save prices</button>
+<button class="ms-button ms-button--primary ms-no-print" type="submit">Save prices</button>
 </div>
 {% if locked %}<p class="ms-notice ms-notice--warning">Locked: closed and paid. Reopen to edit.</p>{% endif %}
 {% if errors.prices %}<span class="ms-error">{{ errors.prices }}</span>{% endif %}
@@ -66,7 +67,7 @@
 </form>
 </div>
 </section>
-<details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete ticket…</summary>
-<form method="post" action="/tickets/{{ ticket.id }}/delete" hx-post="/tickets/{{ ticket.id }}/delete"><p>This cannot be undone.</p>
+<details class="ms-disclosure ms-no-print"><summary class="ms-button ms-button--danger ms-button--small">Delete ticket…</summary>
+<form method="post" action="/tickets/{{ ticket.id }}/delete" hx-post="/tickets/{{ ticket.id }}/delete"><p>Delete ticket {{ ticket.id }}{% if ticket.brand or ticket.model %} ({{ ticket.brand or "" }} {{ ticket.model or "" }}){% endif %}? {% if not ticket.closed %}Parts used return to stock. {% endif %}This cannot be undone.</p>
 <button class="ms-button ms-button--danger" type="submit">Confirm delete</button></form></details>
 {% endif %}

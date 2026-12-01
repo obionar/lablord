@@ -3,7 +3,7 @@
 {% block content %}
 <h1 class="ms-sr-only">{{ spec.plural|capitalize }}</h1>
 <section class="ms-panel ms-table-window">
-<div class="ms-panel__header"><h2>{{ spec.plural|capitalize }}</h2><a class="ms-underline" href="/{{ spec.plural }}/new">New {{ spec.noun }}</a></div>
+<div class="ms-panel__header"><h2>{{ spec.plural|capitalize }} <span class="ms-muted">({{ rows|length }})</span></h2><a class="ms-underline" href="/{{ spec.plural }}/new">New {{ spec.noun }}</a></div>
 {% if rows %}
 <div class="ms-table-wrap" tabindex="0" role="region" aria-label="{{ spec.plural|capitalize }} table, horizontally scrollable">
 <table class="ms-table ms-table--ruled ms-table--link-rows">

@@ -466,6 +466,13 @@ class MergeHardening(Base):
         self.assertEqual(status, 400)
         self.assertIn("Invalid character encoding.", body)
 
+    def test_parts_forms_target_parts_url(self):
+        _, _, body = self.get("/parts/")
+        self.assertIn('action="/parts/"', body)
+        self.assertIn('hx-get="/parts/"', body)
+        self.assertNotIn('hx-get="/"', body)
+        self.assertIn('href="/parts/">Clear', body)
+
     def test_error_pages_have_framing_headers(self):
         for path, expected in (("/nope", 404), ("/parts/?category=abc", 400)):
             status, headers, _ = self.get(path)

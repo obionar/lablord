@@ -8,13 +8,13 @@
 </section>
 {% if customer %}
 <section class="ms-panel ms-table-window">
-<div class="ms-panel__header"><h2>Repairs</h2><a class="ms-underline" href="/tickets/new?customer={{ customer.id }}">New repair</a></div>
+<div class="ms-panel__header"><h2>Repairs <span class="ms-muted">({{ tickets|length }}{% if truncated %}+{% endif %})</span></h2><a class="ms-underline" href="/tickets/new?customer={{ customer.id }}">New repair</a></div>
 {% include "_tickets_table.html" %}
 </section>
 <section class="ms-section">
 <details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete customer…</summary>
 <form method="post" action="/customers/{{ customer.id }}/delete" hx-post="/customers/{{ customer.id }}/delete">
-<p>Deleting keeps repairs anonymized by default.</p>
+<p>Delete <strong>{{ customer.name }}</strong>? Deleting keeps repairs anonymized by default.</p>
 <div class="ms-check"><label><input type="checkbox" name="cascade" value="1"> Also delete their repairs</label></div>
 <button class="ms-button ms-button--danger" type="submit">Confirm delete</button>
 </form></details>
