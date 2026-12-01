@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{% if customer %}{{ customer.name }}{% else %}New customer{% endif %} — {{ shop_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">{% if customer %}{{ customer.name }}{% else %}New customer{% endif %}</h1>
+<section class="ms-panel">
+<div class="ms-panel__header"><h2>{% if customer %}{{ customer.name }}{% else %}New customer{% endif %}</h2></div>
+<div class="ms-panel__body"><div id="customer-form">{% include "_customer_form.html" %}</div></div>
+</section>
+{% if customer %}
+<section class="ms-panel ms-table-window">
+<div class="ms-panel__header"><h2>Repairs</h2><a class="ms-underline" href="/tickets/new?customer={{ customer.id }}">New repair</a></div>
+{% include "_tickets_table.html" %}
+</section>
+<section class="ms-section">
+<details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete customer…</summary>
+<form method="post" action="/customers/{{ customer.id }}/delete" hx-post="/customers/{{ customer.id }}/delete">
+<p>Deleting keeps repairs anonymized by default.</p>
+<div class="ms-check"><label><input type="checkbox" name="cascade" value="1"> Also delete their repairs</label></div>
+<button class="ms-button ms-button--danger" type="submit">Confirm delete</button>
+</form></details>
+</section>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}{% if ticket %}Ticket {{ ticket.id }}{% else %}New repair{% endif %} — {{ shop_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">{% if ticket %}Ticket {{ ticket.id }}{% else %}New repair{% endif %}</h1>
+<div id="ticket-form">{% include "_ticket_form.html" %}</div>
+{% endblock %}

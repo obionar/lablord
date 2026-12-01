@@ -1,0 +1,7 @@
+{% if truncated %}<div class="ms-panel__body"><p class="ms-notice ms-notice--warning">Showing the first 500 — refine your search to see more.</p></div>{% endif %}
+{% if tickets %}
+<div class="ms-table-wrap"><table class="ms-table ms-table--ruled ms-table--link-rows"><caption class="ms-sr-only">Tickets</caption>
+<thead><tr><th scope="col">ID</th><th scope="col">Brand</th><th scope="col">Model</th><th scope="col">Device type</th><th scope="col">Customer</th><th scope="col">Status</th></tr></thead>
+<tbody>{% for t in tickets %}<tr><td><a class="ms-row-link" href="/tickets/{{ t.id }}">{{ t.id }}</a></td><td>{{ t.brand or "" }}</td><td>{{ t.model or "" }}</td><td>{{ t.device_type or "" }}</td><td>{{ t.customer_name or "(anonymized)" }}</td><td>{{ "closed" if t.closed else "open" }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<div class="ms-panel__body"><p class="ms-empty">No tickets match. <a href="/tickets/">Clear filters</a> or <a href="/tickets/new">add a repair</a>.</p></div>{% endif %}

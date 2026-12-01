@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Customers — {{ shop_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">Customers</h1>
+<section class="ms-panel">
+<div class="ms-panel__header"><h2>Filter customers</h2></div>
+<div class="ms-panel__body">
+<form method="get" action="/customers/" role="search" class="ms-toolbar ms-toolbar--stacked">
+<div class="ms-cluster ms-cluster--end">
+<div class="ms-field"><label class="ms-sr-only" for="q">Search customers</label><input id="q" name="q" type="search" placeholder="name, phone, mail, location…" value="{{ q }}" hx-get="/customers/search" hx-trigger="keyup changed delay:150ms" hx-target="#customers-table"></div>
+<button class="ms-button ms-button--primary" type="submit">Find</button>
+</div>
+</form>
+</div>
+</section>
+<section class="ms-panel ms-table-window">
+<div class="ms-panel__header"><h2>Customers</h2><a class="ms-underline" href="/customers/new">New customer</a></div>
+<div id="customers-table">{% include "_customers_table.html" %}</div>
+</section>
+{% endblock %}

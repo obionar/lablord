@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — {{ shop_name }}{% endblock %}
+{% block content %}
+<h1 class="ms-sr-only">Dashboard</h1>
+<div class="ms-grid">
+<article class="ms-panel"><div class="ms-panel__header"><h2>Pending repairs</h2></div><div class="ms-panel__body"><p class="ms-numeric">{{ stats.pending_repairs }}</p><a href="/tickets/?status=open">View open tickets</a></div></article>
+<article class="ms-panel"><div class="ms-panel__header"><h2>Pending payments</h2></div><div class="ms-panel__body"><p class="ms-numeric">{{ stats.pending_payments }}</p><a href="/tickets/?picked=yes&amp;paid=no">Unpaid</a></div></article>
+<article class="ms-panel"><div class="ms-panel__header"><h2>Repair rate</h2></div><div class="ms-panel__body"><p class="ms-numeric">{% if stats.repair_rate is not none %}{{ "%.0f"|format(stats.repair_rate * 100) }}%{% else %}n/a{% endif %}</p><p>{{ stats.repaired_yes }} yes / {{ stats.repaired_no }} no</p></div></article>
+</div>
+{% if stats.pending_repairs == 0 and stats.pending_payments == 0 %}<p class="ms-empty">Nothing pending. <a href="/customers/new">Add a customer</a> to get started.</p>{% endif %}
+{% endblock %}
