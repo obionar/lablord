@@ -1,11 +1,13 @@
 import os
 import sqlite3
+import tempfile
 import unicodedata
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 
 SCHEMA_VERSION = 4
+FILENAME = "lablord.db"
 
 _TICKET_TABLE = """
 CREATE TABLE tickets (
@@ -130,10 +132,10 @@ def _run_script(con, script):
 
 
 @contextmanager
-def transaction(con):
+def transaction(con, *, immediate=True):
     outer = not con.in_transaction
     if outer:
-        con.execute("BEGIN IMMEDIATE")
+        con.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield
         if outer:
@@ -170,11 +172,14 @@ def _migrate_ids(con):
     con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
-def connect(data_dir):
+def connect(data_dir, *, create=True):
     data_dir = Path(data_dir)
-    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    db_path = data_dir / "lablord.db"
-    con = sqlite3.connect(db_path)
+    db_path = data_dir / FILENAME
+    if create:
+        data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        con = sqlite3.connect(db_path)
+    else:
+        con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=rw", uri=True)
     try:
         os.chmod(db_path, 0o600)
         con.row_factory = sqlite3.Row
@@ -209,3 +214,35 @@ def connect(data_dir):
         con.close()  # rolls back any open migration transaction
         raise
     return con
+
+
+def initialize(data_dir, populate=None, overwrite=False):
+    """Build a fresh database beside the target, then publish it in one step."""
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = data_dir / FILENAME
+    exists = f"database already exists at {target}; use --force to replace it"
+    if not overwrite and (target.exists() or target.is_symlink()):
+        raise FileExistsError(exists)
+
+    with tempfile.TemporaryDirectory(dir=data_dir, prefix=".lablord-init-") as tmp:
+        con = connect(tmp)
+        try:
+            if populate is not None:
+                populate(con)
+            if con.execute("PRAGMA foreign_key_check").fetchone():
+                raise RuntimeError("foreign key check failed after initialization")
+        finally:
+            con.close()
+        staged = Path(tmp) / FILENAME
+        if overwrite:
+            if any(target.with_name(target.name + suffix).exists()
+                   for suffix in ("-journal", "-wal", "-shm")):
+                raise RuntimeError(f"SQLite sidecar files exist for {target}; stop the app before replacing it")
+            os.replace(staged, target)
+        else:
+            try:
+                os.link(staged, target)
+            except FileExistsError as exc:
+                raise FileExistsError(exists) from exc
+    return target.resolve()

@@ -1,0 +1,180 @@
+import io
+import json
+import tempfile
+import unittest
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+from lablord import cli, core, db, seed
+
+
+class InitAndDemo(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.live = self.root / "data"
+        self.demo = self.root / "demo"
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(argv, default_data_dir=self.live, default_demo_data_dir=self.demo)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_real_init_creates_empty_database(self):
+        code, out, err = self.run_cli("init")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("initialized real database", out)
+        con = db.connect(self.live)
+        self.addCleanup(con.close)
+        for table in seed.DEMO_COLUMNS:
+            self.assertEqual(con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+        self.assertFalse(self.demo.exists())
+
+    def test_demo_init_imports_six_month_fixture(self):
+        code, out, err = self.run_cli("init", "--demo")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("initialized demo database", out)
+        self.assertFalse(self.live.exists())
+        con = db.connect(self.demo)
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM customers").fetchone()[0], 65)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0], 183)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM components").fetchone()[0], 57)
+        self.assertGreater(con.execute("SELECT COUNT(*) FROM ticket_parts").fetchone()[0], 0)
+        self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+        dates = [datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S").date()
+                 for row in con.execute("SELECT created_at FROM tickets")]
+        self.assertEqual(len(set(dates)), 183)
+        self.assertEqual(max(dates), datetime.now(timezone.utc).date() - timedelta(days=1))
+        self.assertGreaterEqual((max(dates) - min(dates)).days, 180)
+        self.assertLessEqual((max(dates) - min(dates)).days, 184)
+
+        customer_dates = [datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S").date()
+                          for row in con.execute("SELECT created_at FROM customers")]
+        first = min(customer_dates)
+        weeks = Counter((day - first).days // 7 for day in customer_dates)
+        self.assertEqual(len(weeks), 26)
+        self.assertEqual(set(weeks.values()), {2, 3})
+
+        self.assertGreaterEqual(con.execute("SELECT COUNT(DISTINCT device_type) FROM tickets").fetchone()[0], 10)
+        self.assertGreater(con.execute("SELECT COUNT(*) FROM tickets WHERE closed=0").fetchone()[0], 0)
+        self.assertGreater(con.execute("SELECT COUNT(*) FROM tickets WHERE closed=1 AND repaired=1").fetchone()[0], 0)
+        self.assertGreater(con.execute("SELECT COUNT(*) FROM tickets WHERE closed=1 AND repaired=0").fetchone()[0], 0)
+        self.assertGreater(con.execute("SELECT COUNT(*) FROM tickets WHERE picked_up=1 AND paid=0").fetchone()[0], 0)
+        self.assertGreater(con.execute("SELECT COUNT(*) FROM components WHERE quantity=0").fetchone()[0], 0)
+        self.assertEqual(con.execute(
+            "SELECT COUNT(*) FROM tickets t JOIN customers c ON t.customer_id=c.id WHERE t.created_at<c.created_at"
+        ).fetchone()[0], 0)
+
+    def test_init_refuses_overwrite_and_force_starts_fresh(self):
+        self.assertEqual(self.run_cli("init", "--demo")[0], 0)
+        con = db.connect(self.demo)
+        core.add_customer(con, "Extra")
+        con.close()
+        code, _, err = self.run_cli("init", "--demo")
+        self.assertEqual(code, 1)
+        self.assertIn("already exists", err)
+        code, _, err = self.run_cli("init", "--demo", "--force")
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.run_cli("init", "--demo", "--force", "--yes")[0], 0)
+        con = db.connect(self.demo)
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("SELECT MIN(id) FROM customers").fetchone()[0], 1)
+        self.assertEqual(con.execute("SELECT COUNT(*) FROM customers").fetchone()[0], 65)
+
+    def test_failed_demo_import_keeps_existing_database(self):
+        alternate = str(self.root / "alternate")
+        self.assertEqual(self.run_cli("--data-dir", alternate, "init")[0], 0)
+        con = db.connect(alternate)
+        core.add_customer(con, "Keep me")
+        con.close()
+        bad = self.root / "bad.json"
+        corrupt = json.loads(seed.DEMO_FIXTURE.read_text(encoding="utf-8"))
+        corrupt["ticket_parts"][-1]["component_id"] = 99999
+        bad.write_text(json.dumps(corrupt), encoding="utf-8")
+        with mock.patch.object(seed, "DEMO_FIXTURE", bad):
+            code, _, err = self.run_cli("--data-dir", alternate, "init", "--demo", "--force", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("invalid demo fixture", err)
+        con = db.connect(alternate)
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("SELECT name FROM customers").fetchone()[0], "Keep me")
+
+    def test_demo_command_initializes_once_and_runs_server(self):
+        def fake_server(data_dir, port, *, ready):
+            self.assertEqual(data_dir, self.demo)
+            self.assertTrue((data_dir / db.FILENAME).is_file())
+            ready(f"http://127.0.0.1:{port}")
+            return 0
+
+        with mock.patch("lablord.web.app.run", side_effect=fake_server) as run:
+            code, out, err = self.run_cli("demo", "--no-browser", "--port", "8123")
+            self.assertEqual(run.call_args.args, (self.demo, 8123))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("http://127.0.0.1:8123", out)
+        self.assertIn("Ctrl+C", out)
+        self.assertFalse(self.live.exists())
+        with mock.patch.object(seed, "import_demo") as populate:
+            with mock.patch("lablord.web.app.run", side_effect=fake_server):
+                self.assertEqual(self.run_cli("demo", "--no-browser")[0], 0)
+            populate.assert_not_called()
+
+    def test_demo_refuses_configured_shop(self):
+        code, _, err = self.run_cli("--data-dir", str(self.live), "init", "--demo", "--force", "--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("separate from the configured shop", err)
+        self.assertFalse(self.live.exists())
+
+    def test_fresh_init_does_not_replace_database_created_while_staging(self):
+        def competing_writer(_staged):
+            existing = db.connect(self.live)
+            try:
+                core.add_customer(existing, "Created concurrently")
+            finally:
+                existing.close()
+
+        with self.assertRaises(FileExistsError):
+            db.initialize(self.live, populate=competing_writer)
+        con = db.connect(self.live)
+        self.addCleanup(con.close)
+        self.assertEqual(con.execute("SELECT name FROM customers").fetchone()[0], "Created concurrently")
+
+    def test_serve_requires_explicit_initialization(self):
+        code, _, err = self.run_cli("serve")
+        self.assertEqual(code, 1)
+        self.assertIn("run lablord init first", err)
+        self.assertFalse(self.live.exists())
+
+    def test_service_status_reports_manager_target_without_opening_a_store(self):
+        state = {"scope": "system", "data_dir": "/srv/bench", "url": "http://127.0.0.1:8123",
+                 "runtime_user": "bench", "active_state": "active"}
+        with mock.patch("lablord.service.status", return_value=state, create=True) as status:
+            code, out, err = self.run_cli("service", "status", "--scope", "system", "--json")
+        status.assert_called_once_with("system")
+        self.assertEqual((code, json.loads(out), err), (0, state, ""))
+        self.assertFalse(self.live.exists())
+
+    def test_serve_notifies_only_at_web_ready_callback(self):
+        self.assertEqual(self.run_cli("init")[0], 0)
+
+        def fake_server(data_dir, port, *, ready):
+            notify.assert_not_called()
+            ready(f"http://127.0.0.1:{port}")
+            notify.assert_called_once_with()
+            return 0
+
+        with mock.patch("lablord.service.notify_ready", create=True) as notify, \
+             mock.patch("lablord.web.app.run", side_effect=fake_server):
+            code, _, err = self.run_cli("serve")
+        self.assertEqual((code, err), (0, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

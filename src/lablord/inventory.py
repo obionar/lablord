@@ -1,6 +1,5 @@
 # Inventory writes use db.atomic; _move_stock joins its caller's transaction.
 import sqlite3
-from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from . import db
@@ -76,15 +75,39 @@ def _resolve(con, table, ref, label):
     ref = str(ref).strip()
     if ref.lower() == "none":
         return None
-    if ref.isdecimal():
-        rid = int(ref)
-        if _valid_id(rid) and con.execute(f"SELECT id FROM {table} WHERE id=?", (rid,)).fetchone() is not None:
-            return rid
-    # Numeric names are legitimate (e.g. package "0805"); try the name when the id is absent.
-    row = con.execute(f"SELECT id FROM {table} WHERE ifold(name)=ifold(?)", (ref,)).fetchone()
-    if row is None:
-        raise ValidationError(f"{label} not found: {ref}", label.lower())
-    return row["id"]
+    prefix, separator, value = ref.partition(":")
+    selector = prefix.lower() if separator else ""
+    name = value.strip() if selector == "name" else ref
+    id_text = value.strip() if selector == "id" else ref
+    digits = id_text[1:] if selector == "id" and id_text.startswith(("+", "-")) else id_text
+    rid = None
+    if selector != "name" and digits.isdecimal():
+        try:
+            rid = int(id_text)
+        except ValueError:  # Python may reject extremely long decimal strings.
+            pass
+        if not _valid_id(rid):
+            rid = None
+    if selector == "id":
+        if rid is None:
+            raise ValidationError(f"Invalid {label.lower()} ID: {id_text}", label.lower())
+        return _resolve(con, table, rid, label)
+
+    # Resolve both interpretations against one snapshot; the same row is not ambiguous.
+    by_id, by_name = con.execute(
+        f"SELECT (SELECT id FROM {table} WHERE id=?), "
+        f"(SELECT id FROM {table} WHERE ifold(name)=ifold(?))",
+        (rid, name),
+    ).fetchone()
+    if by_id is not None and by_name is not None and by_id != by_name:
+        raise ValidationError(
+            f"Ambiguous {label.lower()} reference {ref!r}; use id:{by_id} or name:{ref}.", label.lower(),
+        )
+    if by_id is not None:
+        return by_id
+    if by_name is not None:
+        return by_name
+    raise ValidationError(f"{label} not found: {ref}", label.lower())
 
 
 def _name_taken(con, table, name, exclude=None):
@@ -387,18 +410,3 @@ def list_locations(con):
 
 def delete_location(con, lid):
     return _delete_named(con, "locations", "Location", "location_id", lid)
-
-
-# --- export ----------------------------------------------------------------
-
-def export_data(con):
-    def rows(sql):
-        return [dict(r) for r in con.execute(sql).fetchall()]
-
-    return {
-        "schema_version": db.SCHEMA_VERSION,
-        "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "locations": rows("SELECT * FROM locations ORDER BY id"),
-        "categories": rows("SELECT * FROM categories ORDER BY id"),
-        "components": rows("SELECT * FROM components ORDER BY id"),
-    }

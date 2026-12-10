@@ -4,8 +4,9 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
-from lablord import cli, db
+from lablord import cli, db, inventory
 
 
 class Cli(unittest.TestCase):
@@ -59,6 +60,21 @@ class Cli(unittest.TestCase):
         self.assertIn("Only 0", err)
         code, out, _ = self.run_cli("parts", "show", "4", "--json")
         self.assertEqual(json.loads(out)["quantity"], 0)
+
+    def test_adjust_reports_only_its_own_stock_change(self):
+        self.run_cli("seed")
+        other = db.connect(self.tmp.name)
+        self.addCleanup(other.close)
+        adjust = inventory.adjust_quantity
+
+        def concurrent_adjust(con, pid, delta):
+            adjust(other, pid, 3)
+            return adjust(con, pid, delta)
+
+        with mock.patch.object(inventory, "adjust_quantity", side_effect=concurrent_adjust):
+            code, out, _ = self.run_cli("parts", "adjust", "1", "1")
+        self.assertEqual(code, 0)
+        self.assertIn("243 -> 244", out)
 
     def test_huge_quantity_fails_cleanly(self):
         self.run_cli("seed")
@@ -133,7 +149,11 @@ class Cli(unittest.TestCase):
         code, _, err = self.run_cli("seed")
         self.assertEqual(code, 1)
         self.assertIn("not empty", err)
-        self.assertEqual(self.run_cli("seed", "--force")[0], 0)
+        with mock.patch("sys.stdin", io.StringIO()):
+            code, _, err = self.run_cli("seed", "--force")
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.run_cli("seed", "--force", "--yes")[0], 0)
 
     def test_usage_exit(self):
         with self.assertRaises(SystemExit) as cm:

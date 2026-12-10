@@ -1,0 +1,31 @@
+#!/bin/sh
+# Install Debian packages alongside LabLord without changing the container image.
+set -eu
+app=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+mkdir -p "$app/.deps"
+work=$(mktemp -d "$app/.deps/.install.XXXXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+mkdir -p "$work/lists/partial" "$work/cache/archives/partial" "$work/debs" "$work/staged"
+printf '%s\n' '#clear APT::Update::Post-Invoke;' '#clear APT::Update::Post-Invoke-Success;' > "$work/no-hooks.conf"
+
+apt_local() {
+    # Keep the container's signed sources but skip global apt hooks that assume root.
+    apt-get -c "$work/no-hooks.conf" -o Dir::State::lists="$work/lists" \
+        -o Dir::Cache="$work/cache" "$@"
+}
+apt_local -o APT::Update::Error-Mode=any update
+(cd "$work/debs" && apt_local download python3-bottle python3-jinja2 python3-markupsafe)
+for package in "$work"/debs/*.deb; do
+    dpkg-deb -x "$package" "$work/staged"
+done
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work/staged/usr/lib/python3/dist-packages" \
+    /usr/bin/python3 -s -c 'import bottle, jinja2, markupsafe'
+target="$app/.deps/debian"
+if [ -e "$target" ]; then
+    mv -- "$target" "$work/previous"
+fi
+if ! mv -- "$work/staged" "$target"; then
+    if [ -e "$work/previous" ]; then mv -- "$work/previous" "$target"; fi
+    exit 1
+fi
+for package in "$work"/debs/*.deb; do dpkg-deb -f "$package" Package Version; done

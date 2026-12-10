@@ -1,6 +1,10 @@
 from contextlib import contextmanager
+from hashlib import sha256
+import json
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlparse
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 import bottle
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -10,6 +14,9 @@ from .. import core, db, inventory, money
 TEMPLATES = Path(__file__).parent / "templates"
 STATIC = Path(__file__).parent / "static"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+DETAIL_FIELDS = tuple(k for k in core.TICKET_FIELDS if k != "repair_report")
+TICKET_SECTIONS = {"details": DETAIL_FIELDS, "report": ("repair_report",),
+                   "prices": ("parts_cents", "repair_cents")}
 
 
 class NotFound(Exception):
@@ -103,12 +110,22 @@ def page_customer_new(con, render):
     return Result(200, render("customer_form.html", customer=None, data={}, errors={}, notice=None, tickets=[]))
 
 
-def page_customer(con, render, cid, notice=None):
-    cust = _customer(con, cid)
-    tickets, truncated = _capped(core.list_tickets(con, customer_id=cid, limit=501))
-    data = {k: cust[k] for k in core.CUSTOMER_FIELDS}
-    return Result(200, render("customer_form.html", customer=cust, data=data, errors={}, notice=notice,
-                              tickets=tickets, truncated=truncated))
+def _customer_repairs(con, cid):
+    # Keep the capped display and the complete confirmation scope on one read snapshot.
+    with db.transaction(con, immediate=False):
+        customer = _customer(con, cid)
+        tickets, truncated = _capped(core.list_tickets(con, customer_id=cid, limit=501))
+        cascade_count, cascade_snapshot = core.customer_cascade_scope(con, cid)
+    return dict(customer=customer, tickets=tickets, truncated=truncated,
+                cascade_count=cascade_count, cascade_snapshot=cascade_snapshot)
+
+
+def page_customer(con, render, cid, notice=None, *, cascade_notice=None):
+    repairs = _customer_repairs(con, cid)
+    data = {k: repairs["customer"][k] for k in core.CUSTOMER_FIELDS}
+    return Result(200, render("customer_form.html", data=data, errors={}, notice=notice,
+                              edit_snapshot=_edit_snapshot("customer", repairs["customer"], core.CUSTOMER_FIELDS),
+                              cascade_notice=cascade_notice, **repairs))
 
 
 def page_tickets(con, render, q="", status="", picked="", paid="", customer=None, notice=None):
@@ -159,6 +176,35 @@ def _repair_state_snapshot(state):
     return ",".join(state.values())
 
 
+def _snapshot(values):
+    return sha256(json.dumps(values).encode()).hexdigest()
+
+
+_STALE_EDIT = "This record changed or the form is out of date. Your draft was not saved. Copy your changes, then reload to review the saved values."
+
+
+def _edit_snapshot(kind, row, fields):
+    return _snapshot([kind, row["id"], *(row[key] for key in fields)])
+
+
+def _section_snapshot(ticket, section):
+    return _snapshot([section, ticket["id"], *(ticket[key] for key in TICKET_SECTIONS[section])])
+
+
+def _parts_version(parts):
+    return _snapshot([tuple(part) for part in parts])
+
+
+def ticket_version(con, tid):
+    with db.transaction(con, immediate=False):
+        ticket = _ticket(con, tid)
+        versions = {f"{section}_snapshot": _section_snapshot(ticket, section) for section in TICKET_SECTIONS}
+        versions["state_snapshot"] = _repair_state_snapshot(_saved_repair_state(ticket))
+        versions["parts_version"] = _parts_version(core.list_ticket_parts(con, tid))
+        versions["customer_version"] = str(ticket["customer_id"] or "")
+    return Result(200, json.dumps(versions), {"Content-Type": "application/json", "Cache-Control": "no-store"})
+
+
 def _ticket_kw(con, t, form, errors, notice, *, include_parts=True):
     data = {k: t[k] for k in core.TICKET_FIELDS}
     if form:
@@ -170,6 +216,7 @@ def _ticket_kw(con, t, form, errors, notice, *, include_parts=True):
     locked = core.prices_locked(t)
     saved_state = _saved_repair_state(t)
     state = {key: form.get(key, value) for key, value in saved_state.items()}
+    parts_used = core.list_ticket_parts(con, t["id"]) if include_parts else []
     return dict(ticket=t, data=data, errors=errors or {}, notice=notice, customer=customer,
                 locked=locked, total=t["parts_cents"] + t["repair_cents"],
                 parts=form.get("parts", money.format_cents(t["parts_cents"])),
@@ -177,26 +224,15 @@ def _ticket_kw(con, t, form, errors, notice, *, include_parts=True):
                 back=_queue_url(form.get("back")), selected_part=form.get("part_id", ""),
                 part_qty=form.get("qty", "1"), state=state,
                 state_snapshot=form.get("state_snapshot", _repair_state_snapshot(saved_state)),
-                parts_used=core.list_ticket_parts(con, t["id"]) if include_parts else [],
+                snapshots={section: form.get(f"{section}_snapshot", _section_snapshot(t, section))
+                           for section in TICKET_SECTIONS},
+                parts_used=parts_used, parts_version=_parts_version(parts_used) if include_parts else None,
                 parts_catalog=[] if locked or not include_parts else [
                     dict(r, category_name=r["category_name"] or "Uncategorized")
                     for r in inventory.list_components(con)])
 
 
 # --- customer actions ------------------------------------------------------
-
-def _customer_result(con, render, cid, form, errors, notice, htmx):
-    cust = _customer(con, cid)
-    tickets, truncated = _capped(core.list_tickets(con, customer_id=cid, limit=501))
-    data = form if form is not None else {k: cust[k] for k in core.CUSTOMER_FIELDS}
-    if htmx:
-        body = render("_customer_form.html", customer=cust, data=data, errors=errors or {})
-        return Result(200, body + render("_notice_oob.html", notice=notice))
-    if errors:
-        return Result(200, render("customer_form.html", customer=cust, data=data, errors=errors, notice=notice,
-                                  tickets=tickets, truncated=truncated))
-    return Result(303, "", {"Location": f"/customers/{cid}?saved=1"})
-
 
 def act_customer_create(con, render, form, htmx):
     name = (form.get("name") or "").strip()
@@ -212,18 +248,35 @@ def act_customer_create(con, render, form, htmx):
 
 
 def act_customer_save(con, render, cid, form, htmx):
-    _customer(con, cid)
+    snapshot = form.get("edit_snapshot", "")
     name = (form.get("name") or "").strip()
-    if not name:
-        return _customer_result(con, render, cid, form, {"name": "Name is required."}, _notice("error", "Name is required."), htmx)
-    fields = {k: form.get(k) for k in core.CUSTOMER_FIELDS if k != "name"}
-    core.edit_customer(con, cid, name=name, **fields)
-    return _customer_result(con, render, cid, None, None, _notice("success", "Customer saved."), htmx)
+    with db.transaction(con):
+        customer = _customer(con, cid)
+        if snapshot != _edit_snapshot("customer", customer, core.CUSTOMER_FIELDS):
+            errors = {"form": _STALE_EDIT}
+        elif not name:
+            errors = {"name": "Name is required."}
+        else:
+            fields = {k: form[k] for k in core.CUSTOMER_FIELDS if k != "name" and k in form}
+            core.edit_customer(con, cid, name=name, **fields)
+            return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": f"/customers/{cid}?saved=1"})
+    notice = _notice("error", next(iter(errors.values())))
+    kw = dict(data=form, errors=errors, edit_snapshot=snapshot)
+    if htmx:
+        return Result(200, render("_customer_form.html", customer=customer, **kw)
+                      + render("_notice_oob.html", notice=notice))
+    return Result(200, render("customer_form.html", notice=notice, **kw, **_customer_repairs(con, cid)))
 
 
-def act_customer_delete(con, render, cid, cascade, htmx):
+def act_customer_delete(con, render, cid, cascade, htmx, expected_cascade=None):
     _customer(con, cid)
-    core.delete_customer(con, cid, cascade=cascade)
+    try:
+        core.delete_customer(con, cid, cascade=cascade, expected_cascade=expected_cascade)
+    except core.RuleError as error:
+        notice = _notice("error", str(error))
+        if htmx:
+            return Result(200, render("_customer_repairs.html", cascade_notice=notice, **_customer_repairs(con, cid)))
+        return page_customer(con, render, cid, cascade_notice=notice)
     return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": "/customers/"})
 
 
@@ -285,18 +338,32 @@ def act_ticket_create(con, render, form, htmx):
     return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": f"/tickets/{tid}?saved=1"})
 
 
+def _ticket_section_conflict(con, render, ticket, form, htmx, section):
+    key = f"{section}_snapshot"
+    if key in form and form[key] != _section_snapshot(ticket, section):
+        notice = _notice("error", "This section changed since this form was opened. Your draft was not saved. "
+                         "Copy your changes, then reload to review the saved values before trying again.")
+        return _ticket_result(con, render, ticket["id"], form, {}, notice, htmx, section=section)
+    return None
+
+
+@db.atomic
 def act_ticket_save(con, render, tid, form, htmx):
-    _ticket(con, tid)
+    ticket = _ticket(con, tid)
     section = {"details": "text", "report": "report"}.get(form.get("action"), form.get("section"))
     if section == "text":
-        allowed = [k for k in core.TICKET_FIELDS if k != "repair_report"]
+        allowed = DETAIL_FIELDS
     elif section == "report":
         allowed = ["repair_report"]
     else:
         allowed = core.TICKET_FIELDS
-    fields = {k: form.get(k) for k in allowed if k in form}
-    core.edit_ticket(con, tid, **fields)
     target, message = ("report", "Repair report saved.") if section == "report" else ("details", "Repair details saved.")
+    conflict = _ticket_section_conflict(con, render, ticket, form, htmx, target)
+    if conflict:
+        return conflict
+    fields = {k: form[k] for k in allowed if k in form}
+    core.edit_ticket(con, tid, **fields)
+    form = {k: v for k, v in form.items() if k != f"{target}_snapshot"}
     return _ticket_result(con, render, tid, form, None, _notice("success", message), htmx, section=target)
 
 
@@ -355,41 +422,23 @@ def act_repair_action(con, render, tid, form, htmx):
 
 
 @db.atomic
-def act_ticket_state(con, render, tid, form, htmx):
-    t = _ticket(con, tid)
-    current = "closed" if t["closed"] else "open"
-    status = form.get("status") or current
-    if status not in ("open", "closed"):
-        status = current
-    if status != current:
-        core.set_status(con, tid, status)
-    t = _ticket(con, tid)
-    if t["closed"]:
-        # picked_up=no can reopen the ticket; apply it last so no other choice is skipped.
-        for field in ("paid", "repaired", "picked_up"):
-            val = 1 if form.get(field) in ("1", "yes", "on") else 0
-            if val != t[field]:
-                core.set_toggle(con, tid, field, val)
-                t = _ticket(con, tid)
-                if not t["closed"]:
-                    break
-    return _ticket_result(con, render, tid, form, None, _notice("success", "State updated."), htmx)
-
-
-@db.atomic
 def act_ticket_prices(con, render, tid, form, htmx):
     t = _ticket(con, tid)
+    conflict = _ticket_section_conflict(con, render, t, form, htmx, "prices")
+    if conflict:
+        return conflict
     parts_raw, repair_raw = form.get("parts"), form.get("repair")
     try:
-        parts = money.parse_cents(parts_raw) if parts_raw not in (None, "") else t["parts_cents"]
-        repair = money.parse_cents(repair_raw) if repair_raw not in (None, "") else t["repair_cents"]
+        # An absent field keeps its price; a blank one is an error, not a silent no-op.
+        parts = money.parse_cents(parts_raw) if parts_raw is not None else t["parts_cents"]
+        repair = money.parse_cents(repair_raw) if repair_raw is not None else t["repair_cents"]
     except ValueError as e:
         return _ticket_result(con, render, tid, form, {"prices": str(e)}, _notice("error", str(e)), htmx, section="prices")
     try:
         core.update_prices(con, tid, parts, repair)
     except core.RuleError as e:
         return _ticket_result(con, render, tid, form, {}, _notice("error", str(e)), htmx, section="prices")
-    form = {k: v for k, v in form.items() if k not in ("parts", "repair")}
+    form = {k: v for k, v in form.items() if k not in ("parts", "repair", "prices_snapshot")}
     if form.get("state_snapshot") == _repair_state_snapshot(_saved_repair_state(t)):
         form.pop("state_snapshot")
         if form.get("payment") == str(t["paid"]):
@@ -397,9 +446,15 @@ def act_ticket_prices(con, render, tid, form, htmx):
     return _ticket_result(con, render, tid, form, None, _notice("success", "Prices updated."), htmx, section="prices")
 
 
-def act_ticket_delete(con, render, tid, htmx):
-    _ticket(con, tid)
-    core.delete_ticket(con, tid)
+def act_ticket_delete(con, render, tid, expected_closed, htmx):
+    try:
+        if expected_closed not in ("0", "1"):
+            raise core.RuleError("Confirmation is out of date. Review the current repair before deleting.")
+        core.delete_ticket(con, tid, expected_closed=int(expected_closed))
+    except core.RuleError as error:
+        result = page_ticket(con, render, tid, _notice("error", str(error)))
+        result.status = 409
+        return result
     return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": "/tickets/"})
 
 
@@ -418,8 +473,7 @@ def act_ticket_part_add(con, render, tid, form, htmx):
     if pid is None:
         return _ticket_result(con, render, tid, form, {}, _notice("error", "Choose a part."), htmx, section="parts")
     try:
-        qty = form.get("qty", "" if form.get("action") == "add-part" else 1)
-        core.add_ticket_part(con, tid, pid, qty, expected_qty=_expected_part_qty(form, pid))
+        core.add_ticket_part(con, tid, pid, form.get("qty", ""), expected_qty=_expected_part_qty(form, pid))
     except (core.RuleError, inventory.ValidationError, inventory.NotFound) as e:
         return _ticket_result(con, render, tid, form, {}, _notice("error", str(e)), htmx, section="parts")
     return _ticket_result(con, render, tid, dict(form, part_id="", qty="1"), None,
@@ -459,7 +513,7 @@ def create_app(data_dir, shop_name="LabLord"):
 
     @contextmanager
     def conn():
-        c = db.connect(data_dir)
+        c = db.connect(data_dir, create=False)
         try:
             yield c
         finally:
@@ -562,8 +616,10 @@ def create_app(data_dir, shop_name="LabLord"):
 
     @app.post("/customers/<cid:int>/delete")
     def customer_delete(cid):
+        data = form()
         with conn() as c:
-            return handle(act_customer_delete, c, render, cid, form().get("cascade") == "1", htmx())
+            return handle(act_customer_delete, c, render, cid, data.get("cascade") == "1", htmx(),
+                          data.get("cascade_snapshot", ""))
 
     @app.get("/tickets/")
     def tickets():
@@ -587,6 +643,11 @@ def create_app(data_dir, shop_name="LabLord"):
         with conn() as c:
             return handle(page_ticket, c, render, tid, notice, q.get("back"))
 
+    @app.get("/tickets/<tid:int>/version")
+    def ticket_version_route(tid):
+        with conn() as c:
+            return handle(ticket_version, c, tid)
+
     @app.post("/tickets/new")
     def ticket_create():
         with conn() as c:
@@ -596,6 +657,12 @@ def create_app(data_dir, shop_name="LabLord"):
     def ticket_save(tid):
         data = form()
         action = data.get("action", "details")
+        for section, fields in TICKET_SECTIONS.items():
+            input_names = ("parts", "repair") if section == "prices" else fields
+            if action == section or any(name in data for name in input_names):
+                data.setdefault(f"{section}_snapshot", "")
+        if action in TICKET_SECTIONS:
+            data["action"] = action
         handler = {"details": act_ticket_save, "report": act_ticket_save, "prices": act_ticket_prices,
                    "add-part": act_ticket_part_add}.get(action)
         with conn() as c:
@@ -606,30 +673,10 @@ def create_app(data_dir, shop_name="LabLord"):
                 return handle(act_ticket_part_remove, c, render, tid, pid, data, htmx())
             return handle(handler or act_repair_action, c, render, tid, data, htmx())
 
-    @app.post("/tickets/<tid:int>/state")
-    def ticket_state(tid):
-        with conn() as c:
-            return handle(act_ticket_state, c, render, tid, form(), htmx())
-
-    @app.post("/tickets/<tid:int>/prices")
-    def ticket_prices(tid):
-        with conn() as c:
-            return handle(act_ticket_prices, c, render, tid, form(), htmx())
-
     @app.post("/tickets/<tid:int>/delete")
     def ticket_delete(tid):
         with conn() as c:
-            return handle(act_ticket_delete, c, render, tid, htmx())
-
-    @app.post("/tickets/<tid:int>/parts")
-    def ticket_part_add(tid):
-        with conn() as c:
-            return handle(act_ticket_part_add, c, render, tid, form(), htmx())
-
-    @app.post("/tickets/<tid:int>/parts/<pid:int>/delete")
-    def ticket_part_remove(tid, pid):
-        with conn() as c:
-            return handle(act_ticket_part_remove, c, render, tid, pid, form(), htmx())
+            return handle(act_ticket_delete, c, render, tid, form().get("expected_closed"), htmx())
 
     # --- inventory routes (handlers in web/inventory.py) --------------------
 
@@ -745,11 +792,24 @@ def create_app(data_dir, shop_name="LabLord"):
     return app
 
 
-def run(data_dir, port=None):
+def run(data_dir, port=None, *, ready=None):
     import config
 
     if port is None:
         port = config.DEFAULT_PORT
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_request(self, *args, **kwargs):
+            pass
+
     app = create_app(data_dir, getattr(config, "SHOP_NAME", "LabLord"))
-    app.run(host="127.0.0.1", port=port, quiet=True)
+    # One thread per request, so an idle browser preconnect cannot block the rest.
+    # Safe because every request opens its own DB connection.
+    class ThreadingServer(ThreadingMixIn, WSGIServer):
+        daemon_threads = True
+
+    with make_server("127.0.0.1", port, app, server_class=ThreadingServer, handler_class=QuietHandler) as server:
+        if ready is not None:
+            ready(f"http://127.0.0.1:{server.server_port}")
+        server.serve_forever()
     return 0

@@ -43,7 +43,9 @@
 <noscript><p class="ms-help">Each action saves only its section. Other entries stay on this page until you save them or leave the repair.</p></noscript>
 <div class="ms-actions repair-footer"><a href="{{ back }}">← Back to repairs</a><button type="button" class="ms-button ms-button--quiet js-picker" hidden onclick="window.print()">Print summary</button></div>
 <details class="repair-disclosure"><summary>Delete repair…</summary>
-<form method="post" action="/tickets/{{ ticket.id }}/delete"><p>Delete repair #{{ ticket.id }}? {% if not ticket.closed %}Parts used return to stock. {% endif %}This cannot be undone.</p>
+<form method="post" action="/tickets/{{ ticket.id }}/delete">
+<input type="hidden" name="expected_closed" value="{{ 1 if ticket.closed else 0 }}">
+<p>Delete repair #{{ ticket.id }}? {% if ticket.closed %}Parts used stay consumed.{% else %}Parts used return to stock.{% endif %} This cannot be undone.</p>
 <button class="ms-button ms-button--danger" type="submit">Confirm delete</button></form></details>
 </div>
 {% include "_ticket_print.html" %}

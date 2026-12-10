@@ -181,6 +181,19 @@ class Cli(Base):
         self.assertEqual(self.run_cli("tickets", "parts", "remove", "1", "--part", "3")[0], 0)
         self.assertEqual(self.stock(3), 95)
 
+    def test_set_quantity_updates_stock_by_delta_and_preserves_line_on_failure(self):
+        def set_qty(qty, expected):
+            return self.run_cli("tickets", "parts", "set-qty", "1", "--part", "2",
+                                "--qty", str(qty), "--expected-qty", str(expected))
+
+        self.assertEqual(set_qty(4, 2)[0], 0)
+        self.assertEqual((self.line(1, 2)["quantity"], self.stock(2)), (4, 176))
+        self.assertEqual(set_qty(3, 2)[0], 1)
+        self.assertEqual(set_qty(181, 4)[0], 1)
+        self.assertEqual((self.line(1, 2)["quantity"], self.stock(2)), (4, 176))
+        self.assertEqual(set_qty(1, 4)[0], 0)
+        self.assertEqual((self.line(1, 2)["quantity"], self.stock(2)), (1, 179))
+
     def test_locked_and_missing(self):
         code, _, err = self.run_cli("tickets", "parts", "add", "3", "--part", "3")
         self.assertEqual(code, 1)
@@ -202,34 +215,36 @@ class Web(Base):
         self.assertIn("in stock)", body)
 
     def test_add_part_htmx_preserves_unsaved_text(self):
-        status, _, body = self.client.post("/tickets/1/parts",
-                                           {"part_id": "3", "qty": "4", "brand": "TypedBrand", "repair_report": "unsaved note"},
+        status, headers, body = self.client.post("/tickets/1",
+                                           {"action": "add-part", "part_id": "3", "qty": "4", "brand": "TypedBrand", "repair_report": "unsaved note"},
                                            headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("Part added.", body)
-        self.assertIn("TypedBrand", body)
-        self.assertIn("unsaved note", body)
+        # Only the parts section is swapped, so other unsaved fields stay in the browser untouched.
+        self.assertEqual(headers["hx-retarget"], "#repair-parts")
+        self.assertNotIn('name="brand"', body)
+        self.assertIsNone(self.con.execute("SELECT repair_report FROM tickets WHERE id=1").fetchone()[0])
         self.assertEqual(self.stock(3), 91)
 
     def test_add_part_no_js_redirects(self):
-        status, headers, _ = self.client.post("/tickets/1/parts", {"part_id": "3", "qty": "1"})
+        status, headers, _ = self.client.post("/tickets/1", {"action": "add-part", "part_id": "3", "qty": "1"})
         self.assertEqual(status, 303)
         self.assertEqual(headers["location"], "/tickets/1?saved=1")
 
     def test_insufficient_stock_inline_error(self):
-        status, _, body = self.client.post("/tickets/1/parts", {"part_id": "4", "qty": "1"},
+        status, _, body = self.client.post("/tickets/1", {"action": "add-part", "part_id": "4", "qty": "1"},
                                            headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("Only 0 in stock", body)
         self.assertIsNone(self.line(1, 4))
-        status, _, body = self.client.post("/tickets/1/parts", {"part_id": "4", "qty": "1"})
+        status, _, body = self.client.post("/tickets/1", {"action": "add-part", "part_id": "4", "qty": "1"})
         self.assertEqual(status, 200)
         self.assertIn("Only 0 in stock", body)
         self.assertNotIn("Saved.", body)
         self.assertIsNone(self.line(1, 4))
 
     def test_remove_htmx_restores(self):
-        status, _, body = self.client.post("/tickets/1/parts/2/delete", headers={"HX-Request": "true"})
+        status, _, body = self.client.post("/tickets/1", {"action": "remove-part:2"}, headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("Part removed", body)
         self.assertEqual(self.stock(2), 180)
@@ -238,13 +253,13 @@ class Web(Base):
         _, _, body = self.client.get("/tickets/3")
         self.assertIn("Parts used", body)
         self.assertIn("Parts are locked while closed and paid.", body)
-        status, _, body = self.client.post("/tickets/3/parts", {"part_id": "3", "qty": "1"},
+        status, _, body = self.client.post("/tickets/3", {"action": "add-part", "part_id": "3", "qty": "1"},
                                            headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("locked", body)
 
     def test_choose_part_error(self):
-        status, _, body = self.client.post("/tickets/1/parts", {"part_id": "", "qty": "1"},
+        status, _, body = self.client.post("/tickets/1", {"action": "add-part", "part_id": "", "qty": "1"},
                                            headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("Choose a part.", body)

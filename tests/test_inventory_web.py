@@ -1,4 +1,5 @@
 import io
+import re
 import tempfile
 import unittest
 from urllib.parse import quote, urlencode
@@ -75,6 +76,62 @@ class Base(unittest.TestCase):
 
     def post(self, path, data=None, **kw):
         return self.client.post(path, data=data, **kw)
+
+    def edit_snapshot(self, path):
+        return dict(re.findall(r'name="(edit_snapshot)" value="([^"]*)"', self.get(path)[2]))
+
+
+class StaleEdits(Base):
+    def test_stale_forms_keep_draft_without_overwriting_newer_values(self):
+        cases = (
+            ("/customers/1", repair_core.edit_customer, repair_core.get_customer,
+             {"name": "Ada Lovelace", "phone": "555-0101"}, "phone", "555-0200"),
+            ("/parts/1", core.update_component, core.get_component,
+             {"name": "10 kΩ resistor", "category": "1", "location": "1", "value": "10 kΩ"},
+             "value", "12 kΩ"),
+            ("/categories/1", core.update_category, core.get_category,
+             {"name": "Resistors"}, "name", "Resistors and trimmers"),
+            ("/locations/1", core.update_location, core.get_location,
+             {"name": "Drawer A1"}, "name", "Top drawer"),
+        )
+        for path, edit, get, fields, key, new_value in cases:
+            for headers in ({}, {"HX-Request": "true"}):
+                with self.subTest(path=path, htmx=bool(headers)):
+                    edit(self.con, 1, **{key: fields[key]})
+                    form = {**fields, **self.edit_snapshot(path), "notes": "Unsaved notes draft"}
+                    edit(self.con, 1, **{key: new_value})
+                    status, _, body = self.post(path, form, headers=headers)
+                    self.assertEqual(get(self.con, 1)[key], new_value)
+                    self.assertEqual(status, 200)
+                    self.assertIn("Your draft was not saved", body)
+                    self.assertIn("Unsaved notes draft", body)
+                    retry = dict(re.findall(r'name="(edit_snapshot)" value="([^"]*)"', body))
+                    self.assertEqual(retry, {"edit_snapshot": form["edit_snapshot"]})
+                    self.post(path, {**form, **retry}, headers=headers)
+                    self.assertEqual(get(self.con, 1)[key], new_value)
+
+    def test_part_form_can_save_after_stock_only_change(self):
+        path = "/parts/1"
+        form = {**self.edit_snapshot(path), "name": "Updated resistor", "category": "1", "location": "1"}
+        balance = core.adjust_quantity(self.con, 1, 5)
+        self.assertEqual(self.post(path, form)[0], 303)
+        part = core.get_component(self.con, 1)
+        self.assertEqual((part["name"], part["quantity"]), ("Updated resistor", balance))
+
+    def test_part_conflict_keeps_removed_category_and_location_in_draft(self):
+        path = "/parts/1"
+        form = {**self.edit_snapshot(path), "name": "Draft resistor", "category": "1", "location": "1"}
+        core.delete_category(self.con, 1)
+        core.delete_location(self.con, 1)
+        for headers in ({}, {"HX-Request": "true"}):
+            with self.subTest(htmx=bool(headers)):
+                status, _, body = self.post(path, form, headers=headers)
+                self.assertEqual(status, 200)
+                self.assertIn("Your draft was not saved", body)
+                self.assertIn('<option value="1" selected>Unavailable category (#1)</option>', body)
+                self.assertIn('<option value="1" selected>Unavailable location (#1)</option>', body)
+        part = core.get_component(self.con, 1)
+        self.assertEqual((part["name"], part["category_id"], part["location_id"]), ("10 kΩ resistor", None, None))
 
 
 class Guards(unittest.TestCase):
@@ -275,6 +332,7 @@ class PartActions(Base):
         self.assertIn("Test resistor", body)
 
         status, headers, _ = self.post(f"/parts/{pid}", {
+            **self.edit_snapshot(f"/parts/{pid}"),
             "name": "Test resistor v2", "category": "", "location": "2",
             "value": "2 kΩ", "package": "", "notes": "", "datasheet_url": "",
         })
@@ -290,6 +348,14 @@ class PartActions(Base):
         self.assertEqual(headers["location"], "/parts/?notice=part-deleted")
         status, _, _ = self.get(f"/parts/{pid}")
         self.assertEqual(status, 404)
+
+    def test_delete_used_part_stays_on_part_page(self):
+        pid = self.con.execute("SELECT component_id FROM ticket_parts LIMIT 1").fetchone()[0]
+        status, _, body = self.post(f"/parts/{pid}/delete")
+        self.assertEqual(status, 409)
+        self.assertIn("Part is used in 1 ticket(s)", body)
+        self.assertIn(f'action="/parts/{pid}/delete"', body)
+        self.assertEqual(self.get(f"/parts/{pid}")[0], 200)
 
     def test_create_validation_error_keeps_form(self):
         status, _, body = self.post("/parts/new", {"name": "", "quantity": "0"})
@@ -369,14 +435,14 @@ class PartActions(Base):
         self.assertIn("notice=part-created", headers["hx-redirect"])
 
     def test_htmx_save_redirects(self):
-        status, headers, _ = self.post("/parts/1", {"name": "Renamed", "category": "1", "location": "1"},
+        status, headers, _ = self.post("/parts/1", {**self.edit_snapshot("/parts/1"), "name": "Renamed", "category": "1", "location": "1"},
                                        headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertEqual(headers["hx-redirect"], "/parts/1?notice=part-saved")
         self.assertEqual(core.get_component(self.con, 1)["name"], "Renamed")
 
     def test_htmx_save_error_returns_form_and_notice(self):
-        status, _, body = self.post("/parts/1", {"name": "", "category": "1", "location": "1"},
+        status, _, body = self.post("/parts/1", {**self.edit_snapshot("/parts/1"), "name": "", "category": "1", "location": "1"},
                                     headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("Name is required.", body)
@@ -394,7 +460,8 @@ class CategoryLocationActions(Base):
         self.assertIn("Category created.", body)
         self.assertIn("No parts in this category yet.", body)
 
-        status, headers, _ = self.post(f"/categories/{cid}", {"name": "Sensors and modules", "notes": ""})
+        path = f"/categories/{cid}"
+        status, headers, _ = self.post(path, {**self.edit_snapshot(path), "name": "Sensors and modules", "notes": ""})
         self.assertEqual(status, 303)
         self.assertIn("category-saved", headers["location"])
 
@@ -427,11 +494,12 @@ class CategoryLocationActions(Base):
         lid = int(headers["location"].split("/")[2].split("?")[0])
         _, _, body = self.get(headers["location"])
         self.assertIn("Location created.", body)
-        self.assertEqual(self.post(f"/locations/{lid}", {"name": "Shelf ZZ", "notes": ""})[0], 303)
+        path = f"/locations/{lid}"
+        self.assertEqual(self.post(path, {**self.edit_snapshot(path), "name": "Shelf ZZ", "notes": ""})[0], 303)
         self.assertEqual(self.post(f"/locations/{lid}/delete")[0], 303)
 
     def test_htmx_location_save_error(self):
-        status, _, body = self.post("/locations/1", {"name": "drawer a2", "notes": ""},
+        status, _, body = self.post("/locations/1", {**self.edit_snapshot("/locations/1"), "name": "drawer a2", "notes": ""},
                                     headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("already exists", body)

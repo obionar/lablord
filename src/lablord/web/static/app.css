@@ -48,7 +48,7 @@
   .ticket-search { grid-column: 1 / -1; }
 }
 @media print {
-  .repair-ticket .repair-screen, body:has(.repair-print) #notice { display: none; }
+  .repair-ticket .repair-screen, body:has(.repair-print) #notice, #ticket-update { display: none; }
   .repair-print { display: block; color: #000; background: #fff; }
   .repair-print dt { margin-top: .75em; font-weight: 700; }
   .repair-print dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

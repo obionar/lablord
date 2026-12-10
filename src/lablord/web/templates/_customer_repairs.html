@@ -1,0 +1,19 @@
+<div id="customer-repair-management">
+{% if cascade_notice %}
+<div role="alert">{% with notice=cascade_notice %}{% include "_notice.html" %}{% endwith %}</div>
+{% endif %}
+<section class="ms-panel ms-table-window">
+<div class="ms-panel__header"><h2>Repairs <span class="ms-muted">({{ tickets|length }}{% if truncated %}+{% endif %})</span></h2></div>
+{% include "_tickets_table.html" %}
+<div class="ms-panel__body"><a class="ms-button ms-button--primary" href="/tickets/new?customer={{ customer.id }}">New repair</a></div>
+</section>
+<section class="ms-section">
+<details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete customer…</summary>
+<form method="post" action="/customers/{{ customer.id }}/delete" hx-post="/customers/{{ customer.id }}/delete" hx-target="#customer-repair-management" hx-swap="outerHTML">
+<input type="hidden" name="cascade_snapshot" value="{{ cascade_snapshot }}">
+<p>Delete <strong>{{ customer.name }}</strong>? Deleting keeps repairs anonymized by default.</p>
+<div class="ms-check"><label><input type="checkbox" name="cascade" value="1"> Also delete their repairs ({{ cascade_count }}, {% if truncated %}including repairs not shown{% else %}all shown above{% endif %})</label></div>
+<button class="ms-button ms-button--danger" type="submit">Confirm delete</button>
+</form></details>
+</section>
+</div>

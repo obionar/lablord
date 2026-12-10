@@ -4,10 +4,12 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 import bottle
 
-from .. import inventory as core
-from .app import Result, NotFound, _notice
+from .. import db, inventory as core
+from .app import Result, NotFound, _notice, _edit_snapshot, _STALE_EDIT
 
 PAGE_LIMIT = 200
+PART_FIELDS = ("name", "category_id", "location_id", "value", "package", "notes", "datasheet_url")
+NAMED_FIELDS = ("name", "notes")
 
 NOTICES = {
     "part-saved": ("success", "Part saved."),
@@ -124,13 +126,13 @@ def _form_ref(value):
 
 
 def _part_data_from_row(part):
-    return {k: (part[k] if part[k] is not None else "") for k in
-            ("name", "category_id", "location_id", "value", "package", "notes", "datasheet_url")}
+    return {k: (part[k] if part[k] is not None else "") for k in PART_FIELDS}
 
 
-def _part_kw(con, part, data, errors, notice):
+def _part_kw(con, part, data, errors, notice, snapshot=None):
     return dict(
         part=part,
+        edit_snapshot=_edit_snapshot("part", part, PART_FIELDS) if part and snapshot is None else snapshot,
         data=data,
         errors=errors or {},
         notice=notice,
@@ -142,10 +144,9 @@ def _part_kw(con, part, data, errors, notice):
     )
 
 
-def _part_result(con, render, pid, data, errors, notice, htmx):
-    part = _part(con, pid)
+def _part_result(con, render, pid, data, errors, notice, htmx, snapshot=None):
     if errors:
-        kw = _part_kw(con, part, data, errors, notice)
+        kw = _part_kw(con, _part(con, pid), data, errors, notice, snapshot)
         if htmx:
             return Result(200, render("_part_form.html", **kw)
                           + render("_notice_oob.html", notice=notice))
@@ -195,13 +196,14 @@ def _named_row(con, spec, rid):
         raise NotFound(f"{spec['noun']} {rid}")
 
 
-def _named_kw(con, spec, row, data, errors, notice):
+def _named_kw(con, spec, row, data, errors, notice, snapshot=None):
     rows = [dict(r) for r in core.list_components(con, **{spec["filter"]: row["id"]},
                                                   limit=PAGE_LIMIT + 1)]
     truncated = len(rows) > PAGE_LIMIT
     rows = rows[:PAGE_LIMIT]
     return dict(
         spec=spec, row=row, data=data, errors=errors or {}, notice=notice,
+        edit_snapshot=_edit_snapshot(spec["noun"], row, NAMED_FIELDS) if snapshot is None else snapshot,
         parts=rows, truncated=truncated, return_to=f"/{spec['plural']}/{row['id']}",
         empty_message=spec["empty"], action=f"/{spec['plural']}/{row['id']}",
         target=f"#{spec['noun']}-form", back_url=f"/{spec['plural']}/",
@@ -237,11 +239,10 @@ def page_named_new(kind, con, render):
                               **_named_new_kw(spec, {"name": "", "notes": ""}, None, None)))
 
 
-def _named_result(kind, con, render, rid, data, errors, notice, htmx):
+def _named_result(kind, con, render, rid, data, errors, notice, htmx, snapshot=None):
     spec = NAMED[kind]
-    row = _named_row(con, spec, rid)
     if errors:
-        kw = _named_kw(con, spec, row, data, errors, notice)
+        kw = _named_kw(con, spec, _named_row(con, spec, rid), data, errors, notice, snapshot)
         if htmx:
             return Result(200, render("_named_form.html", **kw)
                           + render("_notice_oob.html", notice=notice))
@@ -276,15 +277,18 @@ def act_part_create(con, render, form, htmx):
 
 
 def act_part_save(con, render, pid, form, htmx):
-    _part(con, pid)
+    snapshot = form.get("edit_snapshot", "")
     data = _part_data(form)
     try:
-        core.update_component(con, pid, name=data["name"], category=_form_ref(data["category_id"]),
-                              location=_form_ref(data["location_id"]), value=data["value"], package=data["package"],
-                              notes=data["notes"], datasheet_url=data["datasheet_url"])
+        with db.transaction(con):
+            if snapshot != _edit_snapshot("part", _part(con, pid), PART_FIELDS):
+                raise core.ValidationError(_STALE_EDIT, "form")
+            core.update_component(con, pid, name=data["name"], category=_form_ref(data["category_id"]),
+                                  location=_form_ref(data["location_id"]), value=data["value"], package=data["package"],
+                                  notes=data["notes"], datasheet_url=data["datasheet_url"])
     except core.ValidationError as e:
         errors = {e.field or "form": str(e)}
-        return _part_result(con, render, pid, data, errors, _notice("error", str(e)), htmx)
+        return _part_result(con, render, pid, data, errors, _notice("error", str(e)), htmx, snapshot)
     return _part_result(con, render, pid, data, None, _notice("success", "Part saved."), htmx)
 
 
@@ -318,8 +322,12 @@ def act_part_adjust(con, render, pid, form, htmx):
 
 
 def act_part_delete(con, render, pid, htmx):
-    _part(con, pid)
-    core.delete_component(con, pid)
+    part = _part(con, pid)
+    try:
+        core.delete_component(con, pid)
+    except core.ValidationError as e:
+        kw = _part_kw(con, part, _part_data_from_row(part), {}, _notice("error", str(e)))
+        return Result(409, render("part_form.html", **kw))
     return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": "/parts/?notice=part-deleted"})
 
 
@@ -339,13 +347,16 @@ def act_named_create(kind, con, render, form, htmx):
 
 def act_named_save(kind, con, render, rid, form, htmx):
     spec = NAMED[kind]
-    _named_row(con, spec, rid)
+    snapshot = form.get("edit_snapshot", "")
     data = {"name": form.get("name") or "", "notes": form.get("notes") or ""}
     try:
-        spec["update"](con, rid, name=data["name"], notes=data["notes"])
+        with db.transaction(con):
+            if snapshot != _edit_snapshot(spec["noun"], _named_row(con, spec, rid), NAMED_FIELDS):
+                raise core.ValidationError(_STALE_EDIT, "form")
+            spec["update"](con, rid, name=data["name"], notes=data["notes"])
     except core.ValidationError as e:
         errors = {e.field or "form": str(e)}
-        return _named_result(kind, con, render, rid, data, errors, _notice("error", str(e)), htmx)
+        return _named_result(kind, con, render, rid, data, errors, _notice("error", str(e)), htmx, snapshot)
     return _named_result(kind, con, render, rid, data, None,
                          _notice("success", f"{spec['label']} saved."), htmx)
 

@@ -7,17 +7,19 @@ Read README.md. The core package is the single authority for state rules; CLI, w
 ## Layout
 
 - `src/lablord/` — core package. `core.py` owns repair CRUD, state rules, and ticket-parts rules; `inventory.py` owns parts/categories/locations CRUD, validation, search, and stock rules. Every interface calls them; none reimplements the rules.
+- `src/lablord/fixtures/demo.json` — bundled synthetic six-month demo fixture; imported only by fresh demo initialization.
+- `src/lablord/service.py` — user/system systemd unit rendering and service commands.
 - `src/lablord/web/` — Bottle app, Jinja2 templates, vendored static (htmx, pinned Monosharp, Inter font, favicon, app.css). `app.py` holds repair handlers, the merged shell/security, and all routes; `inventory.py` holds inventory page/action handlers. Handlers are testable functions; routes are thin wrappers.
-- `.venv/` — gitignored virtualenv for the web deps (`requirements.txt`); only `serve` needs it.
+- `bin/setup-debian-deps` — rootless Debian package setup for the web app. Uses `/usr/bin/python3` and an ignored `.deps/debian/` fallback instead of a venv.
 - `bin/lablord` — entry script; resolves symlinks so the installed CLI finds the app-relative data dir.
 - `config.py` — user config (shop name, data path).
-- `data/` (live) and `demo/` (sandbox) are gitignored; never commit a database.
+- `data/` (live) and `demo/` (sandbox) are gitignored; never commit a database. `init` creates fresh storage, `init --demo` imports the JSON fixture, and `serve` refuses an uninitialized database.
 - `skills/lablord/` — agent skill that operates via the CLI only.
 - `tests/browser_check.py` — optional Playwright acceptance script, not part of unittest discovery.
 
 ## Constraints
 
-- Python, stdlib-first; the CLI has zero third-party deps. Web adds only pinned Jinja2 + Bottle and vendored static files.
+- Python, stdlib-first; the CLI has zero third-party deps. Web uses Debian's Jinja2 and Bottle plus vendored static files.
 - SQLite one file per data dir (`lablord.db`, schema v4, six tables); prices as integer cents (never float); `tickets.customer_id` nullable; older repair DBs migrate in `connect()`.
 - Repair state rules (server-enforced): toggles settable only while closed; picked-up yes→no auto-reopens and resets repaired; prices locked only while closed AND paid; any price edit clears paid; total derived, never writable.
 - Ticket-parts rules (server-enforced): add consumes stock atomically, remove restores; lines lock under the same closed+paid rule; deleting an open ticket restores its parts, a closed ticket keeps them consumed; a part used in any ticket cannot be deleted. `parts_cents` stays manual.
@@ -32,7 +34,7 @@ Read README.md. The core package is the single authority for state rules; CLI, w
 ## Change workflow
 
 1. Make the smallest coherent change with a test.
-2. Run `PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v` (web tests need the venv).
-3. Use `--data-dir demo` for manual checks; never seed the live `data/`.
-4. For UI changes, run `tests/browser_check.py` against a freshly seeded demo DB and check the 320px/200%-zoom/no-JS paths.
+2. Run the Debian Python test command in README.md. For installation or shared CLI/web changes, also run `/usr/bin/python3 tests/workflow_smoke.py`.
+3. Use an explicit scratch `--data-dir` for experiments; never seed or initialize the shop store as part of a repair task.
+4. For UI changes, run the optional `tests/browser_check.py` against a fresh scratch store populated with `seed` (not `init --demo`); check the 320px/200%-zoom/no-JS paths.
 5. Commit traceably when committing is part of the requested workflow.

@@ -2,8 +2,11 @@ import argparse
 import json
 import sqlite3
 import sys
+import threading
+import webbrowser
+from pathlib import Path
 
-from . import core, db, export, inventory, money, seed
+from . import core, db, export, inventory, money, seed, service
 
 
 def _rows(rows):
@@ -69,28 +72,39 @@ def _named_table(rows):
     )
 
 
-def _confirm(label, args):
+def _confirm(label, args, action="Delete"):
     if getattr(args, "yes", False):
         return True
     if not sys.stdin.isatty():
         raise inventory.ValidationError(f"{label}: pass --yes to confirm in non-interactive mode.")
-    answer = input(f"Delete {label}? [y/N] ")
+    answer = input(f"{action} {label}? [y/N] ")
     if answer.strip().lower() in ("y", "yes"):
         return True
     print("cancelled")
     return False
 
 
+def _port(value):
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("port must be an integer") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+    return port
+
+
 def _build_parser():
     from config import DEFAULT_PORT
 
     parser = argparse.ArgumentParser(prog="lablord", description="LabLord — repair-shop manager with parts inventory.")
-    parser.add_argument("--data-dir", metavar="PATH", help="data directory (default: app data/)")
+    parser.add_argument("--data-dir", metavar="PATH", help="override the app's data/ or demo/ directory")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     cust = sub.add_parser("customers").add_subparsers(dest="action", required=True)
     p = cust.add_parser("list"); p.add_argument("--search"); p.add_argument("--json", action="store_true")
     p = cust.add_parser("add"); p.add_argument("--name", required=True)
+    p.add_argument("--json", action="store_true")
     for f in ("phone", "mail", "location", "notes"):
         p.add_argument(f"--{f}")
     p = cust.add_parser("show"); p.add_argument("id", type=int); p.add_argument("--json", action="store_true")
@@ -98,12 +112,17 @@ def _build_parser():
     for f in ("name", "phone", "mail", "location", "notes"):
         p.add_argument(f"--{f}")
     p = cust.add_parser("delete"); p.add_argument("id", type=int); p.add_argument("--cascade", action="store_true"); p.add_argument("--yes", action="store_true")
+    p.add_argument("--expected-cascade", help="cascade_snapshot from customers show --json")
 
     tick = sub.add_parser("tickets").add_subparsers(dest="action", required=True)
     p = tick.add_parser("list"); p.add_argument("--search"); p.add_argument("--status", choices=["open", "closed"])
-    p.add_argument("--picked-up", action="store_true"); p.add_argument("--unpaid", action="store_true")
+    pickup = p.add_mutually_exclusive_group()
+    pickup.add_argument("--picked-up", action="store_true")
+    pickup.add_argument("--awaiting-pickup", action="store_true", help="closed, not yet picked up")
+    p.add_argument("--unpaid", action="store_true")
     p.add_argument("--customer", type=int); p.add_argument("--json", action="store_true")
     p = tick.add_parser("new"); p.add_argument("--customer", type=int, required=True)
+    p.add_argument("--json", action="store_true")
     for f in ("device-type", "brand", "model", "serial", "issue"):
         p.add_argument(f"--{f}")
     p = tick.add_parser("show"); p.add_argument("id", type=int); p.add_argument("--json", action="store_true")
@@ -120,19 +139,24 @@ def _build_parser():
     p = tp.add_parser("list"); p.add_argument("id", type=int); p.add_argument("--json", action="store_true")
     p = tp.add_parser("add"); p.add_argument("id", type=int); p.add_argument("--part", type=int, required=True); p.add_argument("--qty", type=int, default=1)
     p = tp.add_parser("remove"); p.add_argument("id", type=int); p.add_argument("--part", type=int, required=True)
+    p = tp.add_parser("set-qty", help="replace the quantity on an existing line atomically")
+    p.add_argument("id", type=int)
+    p.add_argument("--part", type=int, required=True)
+    p.add_argument("--qty", type=int, required=True)
+    p.add_argument("--expected-qty", type=int, help="fail if the current line quantity differs")
 
     parts = sub.add_parser("parts").add_subparsers(dest="action", required=True)
     p = parts.add_parser("list")
     p.add_argument("--search")
-    p.add_argument("--category", help="category id, name, or 'none'")
-    p.add_argument("--location", help="location id, name, or 'none'")
+    p.add_argument("--category", help="category ID, name, id:ID, name:NAME, or 'none'")
+    p.add_argument("--location", help="location ID, name, id:ID, name:NAME, or 'none'")
     p.add_argument("--stock", choices=["in", "out"])
     p.add_argument("--limit", type=int, default=200, help="0 means no limit")
     p.add_argument("--json", action="store_true")
     p = parts.add_parser("add")
     p.add_argument("--name", required=True)
-    p.add_argument("--category", help="category id, name, or 'none'")
-    p.add_argument("--location", help="location id, name, or 'none'")
+    p.add_argument("--category", help="category ID, name, id:ID, name:NAME, or 'none'")
+    p.add_argument("--location", help="location ID, name, id:ID, name:NAME, or 'none'")
     p.add_argument("--qty", type=int, default=0)
     for f in ("value", "package", "notes", "datasheet"):
         p.add_argument(f"--{f}")
@@ -170,8 +194,29 @@ def _build_parser():
 
     p = sub.add_parser("stats"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("export"); p.add_argument("--out")
-    p = sub.add_parser("seed"); p.add_argument("--force", action="store_true")
-    p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=DEFAULT_PORT, help="loopback port (default: %(default)s)")
+    p = sub.add_parser("seed"); p.add_argument("--force", action="store_true"); p.add_argument("--yes", action="store_true")
+    p = sub.add_parser("init", help="create a fresh shop or demo database")
+    p.add_argument("--demo", action="store_true", help="use demo/ and load six months of synthetic records")
+    p.add_argument("--force", action="store_true", help="replace an existing database; stop the app first")
+    p.add_argument("--yes", action="store_true", help="confirm replacement without prompting")
+
+    p = sub.add_parser("demo", help="open a temporary demo in the browser")
+    p.add_argument("--port", type=_port, default=DEFAULT_PORT, help="loopback port (default: %(default)s)")
+    p.add_argument("--no-browser", action="store_true", help="print the URL without opening a browser")
+    p = sub.add_parser("serve", help="serve the initialized shop database")
+    p.add_argument("--port", type=_port, default=DEFAULT_PORT, help="loopback port (default: %(default)s)")
+
+    svc = sub.add_parser("service", help="manage a systemd service")
+    actions = svc.add_subparsers(dest="service_action", required=True)
+    for action in ("install", "start", "stop", "status"):
+        p = actions.add_parser(action)
+        p.add_argument("--scope", choices=["user", "system"], default="user",
+                       help="systemd manager (default: user)")
+        if action == "install":
+            p.add_argument("--port", type=_port, default=DEFAULT_PORT, help="loopback port (default: %(default)s)")
+            p.add_argument("--user", help="non-root runtime account for a system installation")
+        elif action == "status":
+            p.add_argument("--json", action="store_true", help="show service state and configured target")
     return parser
 
 
@@ -192,12 +237,13 @@ def _dispatch(con, args):
             _emit(args, rows, "\n".join(_customer_line(c) for c in rows) or "(no customers)")
         elif action == "add":
             cid = core.add_customer(con, args.name, phone=args.phone, mail=args.mail, location=args.location, notes=args.notes)
-            print(f"customer {cid}")
+            _emit(args, {"id": cid}, f"customer {cid}")
         elif action == "show":
             c = dict(core.get_customer(con, args.id))
             tickets = _ticket_rows(core.list_tickets(con, customer_id=args.id))
             if args.json:
-                print(json.dumps({"customer": c, "tickets": tickets}))
+                _, snapshot = core.customer_cascade_scope(con, args.id, tickets)
+                print(json.dumps({"customer": c, "tickets": tickets, "cascade_snapshot": snapshot}))
             else:
                 print("\n".join(f"{k}: {v}" for k, v in c.items()))
                 print("\nrepairs:")
@@ -209,12 +255,17 @@ def _dispatch(con, args):
         elif action == "delete":
             customer = core.get_customer(con, args.id)
             label = f"customer {args.id} ({customer['name']})"
+            snapshot = None
+            if args.expected_cascade is not None and not args.cascade:
+                raise ValueError("--expected-cascade requires --cascade")
             if args.cascade:
-                count = con.execute("SELECT COUNT(*) FROM tickets WHERE customer_id=?", (args.id,)).fetchone()[0]
+                count, snapshot = core.customer_cascade_scope(con, args.id)
+                if args.expected_cascade is not None:
+                    snapshot = args.expected_cascade
                 label += f" and their {count} repair(s)"
             if not _confirm(label, args):
                 return 0
-            core.delete_customer(con, args.id, cascade=args.cascade)
+            core.delete_customer(con, args.id, cascade=args.cascade, expected_cascade=snapshot)
             print(f"customer {args.id} deleted")
     elif cmd == "tickets":
         if action == "parts":
@@ -232,14 +283,21 @@ def _dispatch(con, args):
             elif pa == "remove":
                 core.remove_ticket_part(con, args.id, args.part)
                 print(f"ticket {args.id}: part {args.part} removed")
+            elif pa == "set-qty":
+                core.set_ticket_part_qty(con, args.id, args.part, args.qty, expected_qty=args.expected_qty)
+                print(f"ticket {args.id}: part {args.part} quantity set to {args.qty}")
         elif action == "list":
-            rows = _ticket_rows(core.list_tickets(con, search=args.search, status=args.status,
-                         picked_up=1 if args.picked_up else None, paid=0 if args.unpaid else None, customer_id=args.customer))
+            if args.awaiting_pickup and args.status == "open":
+                raise ValueError("--awaiting-pickup cannot be combined with --status open")
+            status = "closed" if args.awaiting_pickup else args.status
+            picked_up = 0 if args.awaiting_pickup else 1 if args.picked_up else None
+            rows = _ticket_rows(core.list_tickets(con, search=args.search, status=status,
+                         picked_up=picked_up, paid=0 if args.unpaid else None, customer_id=args.customer))
             _emit(args, rows, "\n".join(_ticket_line(t) for t in rows) or "(no tickets)")
         elif action == "new":
             tid = core.create_ticket(con, args.customer, device_type=args.device_type, brand=args.brand,
                                      model=args.model, serial=args.serial, reported_issue=args.issue)
-            print(f"ticket {tid}")
+            _emit(args, {"id": tid}, f"ticket {tid}")
         elif action == "show":
             t = dict(core.get_ticket(con, args.id))
             t["status"] = "closed" if t["closed"] else "open"
@@ -249,14 +307,17 @@ def _dispatch(con, args):
             else:
                 print("\n".join(f"{k}: {v}" for k, v in t.items()))
         elif action == "edit":
-            if args.parts is not None or args.repair is not None:
+            mapping = {"device_type": "device_type", "brand": "brand", "model": "model",
+                       "serial": "serial", "reported_issue": "issue", "repair_report": "report"}
+            fields = {col: getattr(args, attr) for col, attr in mapping.items() if getattr(args, attr) is not None}
+            change_prices = args.parts is not None or args.repair is not None
+            if not fields and not change_prices:
+                raise ValueError("No fields to change.")
+            if change_prices:
                 t = core.get_ticket(con, args.id)
                 parts = money.parse_cents(args.parts) if args.parts is not None else t["parts_cents"]
                 repair = money.parse_cents(args.repair) if args.repair is not None else t["repair_cents"]
                 core.update_prices(con, args.id, parts, repair)
-            mapping = {"device_type": "device_type", "brand": "brand", "model": "model",
-                       "serial": "serial", "reported_issue": "issue", "repair_report": "report"}
-            fields = {col: getattr(args, attr) for col, attr in mapping.items() if getattr(args, attr) is not None}
             if fields:
                 core.edit_ticket(con, args.id, **fields)
             print(f"ticket {args.id} updated")
@@ -271,9 +332,10 @@ def _dispatch(con, args):
         elif action == "delete":
             ticket = core.get_ticket(con, args.id)
             device = " ".join(filter(None, (ticket["brand"], ticket["model"]))) or "unnamed device"
-            if not _confirm(f"ticket {args.id} ({device})", args):
+            stock = "parts used stay consumed" if ticket["closed"] else "parts used return to stock"
+            if not _confirm(f"ticket {args.id} ({device}; {stock})", args):
                 return 0
-            core.delete_ticket(con, args.id)
+            core.delete_ticket(con, args.id, expected_closed=ticket["closed"])
             print(f"ticket {args.id} deleted")
     elif cmd == "parts":
         if action == "list":
@@ -298,9 +360,8 @@ def _dispatch(con, args):
             inventory.update_component(con, args.id, **changes)
             print(f"part {args.id} updated")
         elif action == "adjust":
-            old = inventory.get_component(con, args.id)["quantity"]
             new = inventory.adjust_quantity(con, args.id, args.delta)
-            print(f"part {args.id}: {old} -> {new}")
+            print(f"part {args.id}: {new - args.delta} -> {new}")
         elif action == "delete":
             part = inventory.get_component(con, args.id)
             if not _confirm(f"part {args.id} ({part['name']})", args):
@@ -351,33 +412,117 @@ def _dispatch(con, args):
     elif cmd == "export":
         export.export(con, args.out)
     elif cmd == "seed":
+        if args.force and not _confirm("ALL existing data and reseed with demo data", args):
+            return 0
         counts = seed.seed(con, force=args.force)
         print(f"seeded {counts['customers']} customers, {counts['tickets']} tickets, "
               f"{counts['categories']} categories, {counts['locations']} locations, {counts['components']} parts")
     return 0
 
 
-def main(argv=None, default_data_dir=None):
+def _init(args, data_dir):
+    target = data_dir / db.FILENAME
+    replacing = args.force and (target.exists() or target.is_symlink())
+    if replacing and not _confirm(str(target), args, action="Replace"):
+        return 0
+    path = db.initialize(data_dir, seed.import_demo if args.demo else None, overwrite=replacing)
+    print(f"initialized {'demo' if args.demo else 'real'} database at {path}")
+    return 0
+
+
+def _serve(args, data_dir):
+    is_demo = args.cmd == "demo"
+    target = data_dir / db.FILENAME
+    if not is_demo and not target.is_file():
+        raise FileNotFoundError(f"no initialized database at {target}; run lablord init first")
+    try:
+        from .web.app import run
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"bottle", "jinja2", "markupsafe"}:
+            raise
+        raise RuntimeError(f"{args.cmd} needs Debian web packages: install python3-bottle and python3-jinja2 "
+                           "with apt, or run sh bin/setup-debian-deps as an unprivileged user") from exc
+    if is_demo and not target.is_file():
+        try:
+            path = db.initialize(data_dir, populate=seed.import_demo)
+        except FileExistsError:
+            if not target.is_file():
+                raise
+        else:
+            print(f"initialized demo database at {path}")
+    db.connect(data_dir, create=False).close()
+
+    def ready(url):
+        if not is_demo:
+            service.notify_ready()
+        if is_demo:
+            print("LabLord demo — explore six months of synthetic repair-shop activity.")
+            print("Start at the Dashboard, then try Tickets, Customers, and Parts.")
+            print(f"Demo data: {data_dir}")
+        print(f"Open {url} in your browser.")
+        print("Press Ctrl+C to stop the server.", flush=True)
+        if is_demo and not args.no_browser:
+            threading.Thread(target=_open_browser, args=(url,), daemon=True).start()
+
+    try:
+        return run(data_dir, args.port, ready=ready)
+    except KeyboardInterrupt:
+        print("\nServer stopped.")
+        return 0
+
+
+def _open_browser(url):
+    try:
+        if webbrowser.open(url):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print(f"Could not open a browser automatically. Visit {url} to continue.", flush=True)
+
+
+def _service(args, data_dir):
+    if args.service_action == "status":
+        state = service.status(args.scope)
+        _emit(args, state, "\n".join(f"{key.replace('_', ' ')}: {value if value is not None else 'unknown'}"
+                                     for key, value in state.items()))
+    elif args.service_action == "install":
+        path = service.install(data_dir, port=args.port, scope=args.scope, user=args.user)
+        print(f"installed and started {args.scope} service: {path}")
+        if args.scope == "user":
+            print("To keep it running after logout and start it at boot, run: loginctl enable-linger $USER")
+    else:
+        service.control(args.service_action, args.scope)
+        print(f"{args.scope} service: {args.service_action} completed")
+    return 0
+
+
+def main(argv=None, default_data_dir=None, default_demo_data_dir=None):
     args = _build_parser().parse_args(argv)
-    data_dir = args.data_dir or default_data_dir
-    if data_dir is None:
-        print("error: no data directory (pass --data-dir)", file=sys.stderr)
-        return 1
-    if args.cmd == "serve":
-        try:
-            from .web.app import run
-        except ImportError:
-            print("error: serve needs web deps; run: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt", file=sys.stderr)
-            return 1
-        try:
-            db.connect(data_dir).close()
-            return run(data_dir, args.port)
-        except (OSError, OverflowError, sqlite3.Error, RuntimeError) as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 1
     con = None
     try:
-        con = db.connect(data_dir)
+        if args.cmd == "service" and args.service_action != "install":
+            return _service(args, None)
+        is_demo = args.cmd == "demo" or (args.cmd == "init" and args.demo)
+        selected = args.data_dir or (default_demo_data_dir if is_demo else default_data_dir)
+        if selected is None:
+            raise ValueError("no data directory (pass --data-dir)")
+        data_dir = Path(selected).resolve()
+        if is_demo and default_data_dir is not None:
+            live_db = (Path(default_data_dir) / db.FILENAME).resolve()
+            demo_db = (data_dir / db.FILENAME).resolve()
+            if demo_db == live_db or (demo_db.is_file() and live_db.is_file() and demo_db.samefile(live_db)):
+                raise ValueError("choose a demo directory separate from the configured shop database")
+        if args.cmd == "init":
+            return _init(args, data_dir)
+        if args.cmd in ("demo", "serve"):
+            return _serve(args, data_dir)
+        if args.cmd == "service":
+            return _service(args, data_dir)
+
+        target = data_dir / db.FILENAME
+        if args.cmd != "seed" and not target.is_file():
+            raise FileNotFoundError(f"no initialized database at {target}; check --data-dir or run lablord init")
+        con = db.connect(data_dir, create=args.cmd == "seed")
         if args.cmd == "tickets" and args.action == "edit":
             with db.transaction(con):
                 return _dispatch(con, args)

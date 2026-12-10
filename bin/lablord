@@ -1,8 +1,11 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 import sys
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent.parent
+DEBIAN_PACKAGES = APP_DIR / ".deps" / "debian" / "usr" / "lib" / "python3" / "dist-packages"
+if DEBIAN_PACKAGES.is_dir():
+    sys.path.append(str(DEBIAN_PACKAGES))
 sys.path.insert(0, str(APP_DIR / "src"))
 sys.path.insert(0, str(APP_DIR))
 
@@ -10,4 +13,5 @@ import config  # noqa: E402
 from lablord.cli import main  # noqa: E402
 
 if __name__ == "__main__":
-    raise SystemExit(main(default_data_dir=config.DATA_DIR))
+    raise SystemExit(main(default_data_dir=config.DATA_DIR,
+                          default_demo_data_dir=getattr(config, "DEMO_DIR", APP_DIR / "demo")))

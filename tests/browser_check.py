@@ -1,11 +1,10 @@
 """Optional end-to-end browser acceptance for the merged LabLord app.
 
-Prerequisites:
-  .venv/bin/pip install playwright
+Prerequisites: a separate test environment with Playwright and Chromium.
   scratch=$(mktemp -d)
   ./bin/lablord --data-dir "$scratch" seed
-  .venv/bin/python bin/lablord --data-dir "$scratch" serve &
-  SHOTS="$scratch/shots" CHROME=/path/to/chromium .venv/bin/python tests/browser_check.py
+  ./bin/lablord --data-dir "$scratch" serve &
+  SHOTS="$scratch/shots" CHROME=/path/to/chromium python3 tests/browser_check.py
 
 Use a new scratch directory every run. Forced reseeding does not reset IDs,
 and this script uses fixture IDs and mutates records. Stop the server after testing.
@@ -385,6 +384,57 @@ def main():
         plain.locator("tr", has_text="100 nF ceramic capacitor").get_by_role("button", name="Remove").click()
         expect(plain.locator("tr", has_text="100 nF ceramic capacitor")).to_have_count(0)
         ctx.close()
+
+        # A second tab's save warns without overwriting the first tab's draft.
+        page.bring_to_front()
+        with page.expect_response(re.compile(r"/tickets/1/version$")):
+            page.goto(BASE + "/tickets/1?back=%2Ftickets%2F%3Fstatus%3Dopen")
+        banner = page.locator("#ticket-update")
+        expect(banner).to_be_hidden()
+        page.fill("#brand", "Local details save")
+        with page.expect_response(re.compile(r"/tickets/1/version$"), timeout=12000):
+            page.get_by_role("button", name="Save repair details").click()
+        expect(page.locator("#notice")).to_contain_text("Repair details saved.")
+        expect(banner).to_be_hidden()
+
+        page.fill("#repair_report", "Keep this local draft")
+        other = browser.new_page()
+        other.goto(BASE + "/tickets/1")
+        other.fill("#repair_report", "Report saved in another tab")
+        other.get_by_role("button", name="Save report").click()
+        expect(other.locator("#notice")).to_contain_text("Repair report saved.")
+        other.close()
+        page.bring_to_front()
+        expect(banner).to_be_visible(timeout=12000)
+        expect(banner).to_contain_text("Ticket updated elsewhere.")
+        expect(page.locator("#repair_report")).to_have_value("Keep this local draft")
+
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        banner.get_by_role("button", name="Reload ticket").click()
+        expect(page.locator("#repair_report")).to_have_value("Keep this local draft")
+        page.once("dialog", lambda dialog: dialog.accept())
+        banner.get_by_role("button", name="Reload ticket").click()
+        expect(page.locator("#repair_report")).to_have_value("Report saved in another tab")
+        expect(page.get_by_role("link", name="Back to repairs")).to_have_attribute("href", "/tickets/?status=open")
+        expect(banner).to_be_hidden()
+
+        # A stalled request must not suppress all later checks.
+        stalled = browser.new_page()
+        stalled.add_init_script("""(() => {
+          const fetchVersion = window.fetch.bind(window);
+          let first = true;
+          window.fetch = (url, options) => {
+            if (!first || !url.endsWith('/version')) return fetchVersion(url, options);
+            first = false;
+            return new Promise((resolve, reject) => {
+              options.signal?.addEventListener('abort', () => reject(options.signal.reason));
+            });
+          };
+        })();""")
+        stalled.bring_to_front()
+        with stalled.expect_response(re.compile(r"/tickets/1/version$"), timeout=14000):
+            stalled.goto(BASE + "/tickets/1")
+        stalled.close()
 
         browser.close()
         assert not errors, errors

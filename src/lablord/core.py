@@ -1,3 +1,5 @@
+from hashlib import sha256
+
 from . import db, inventory
 
 
@@ -54,11 +56,29 @@ def edit_customer(con, cid, **fields):
     con.execute(f"UPDATE customers SET {clause} WHERE id=?", (*sets.values(), cid))
 
 
+def _cascade_tickets(con, cid):
+    return con.execute("SELECT id, closed FROM tickets WHERE customer_id=? ORDER BY id", (cid,)).fetchall()
+
+
+def _cascade_snapshot(cid, tickets):
+    values = sorted((t["id"], t["closed"]) for t in tickets)
+    return sha256(repr((cid, values)).encode()).hexdigest()
+
+
+def customer_cascade_scope(con, cid, tickets=None):
+    if tickets is None:
+        tickets = _cascade_tickets(con, cid)
+    return len(tickets), _cascade_snapshot(cid, tickets)
+
+
 @db.atomic
-def delete_customer(con, cid, cascade=False):
+def delete_customer(con, cid, cascade=False, *, expected_cascade=None):
     get_customer(con, cid)
     if cascade:
-        for t in con.execute("SELECT id, closed FROM tickets WHERE customer_id=?", (cid,)).fetchall():
+        tickets = _cascade_tickets(con, cid)
+        if expected_cascade is not None and expected_cascade != _cascade_snapshot(cid, tickets):
+            raise RuleError("The repair list changed since confirmation. Review it before deleting.")
+        for t in tickets:
             _restore_parts_if_open(con, t)
         con.execute("DELETE FROM tickets WHERE customer_id=?", (cid,))
     con.execute("DELETE FROM customers WHERE id=?", (cid,))
@@ -132,8 +152,10 @@ def update_prices(con, tid, parts_cents, repair_cents):
 
 
 @db.atomic
-def delete_ticket(con, tid):
+def delete_ticket(con, tid, *, expected_closed=None):
     t = get_ticket(con, tid)
+    if expected_closed is not None and t["closed"] != expected_closed:
+        raise RuleError("Repair status changed since confirmation. Review the current repair before deleting.")
     _restore_parts_if_open(con, t)
     con.execute("DELETE FROM tickets WHERE id=?", (tid,))
 
@@ -163,18 +185,25 @@ def _parts_editable(con, tid):
     return t
 
 
+def _ticket_part_qty(con, tid, pid, expected_qty):
+    if not inventory._valid_id(pid):
+        raise inventory.NotFound(f"part {pid}")
+    row = con.execute("SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?",
+                      (tid, pid)).fetchone()
+    qty = row["quantity"] if row else 0
+    if expected_qty is not None and expected_qty != qty:
+        raise RuleError("Parts on this repair changed. Review the quantity before trying again.")
+    return qty
+
+
 @db.atomic
 def add_ticket_part(con, tid, pid, qty=1, *, expected_qty=None):
     _parts_editable(con, tid)
-    if not inventory._valid_id(pid):
-        raise inventory.NotFound(f"part {pid}")
+    old = _ticket_part_qty(con, tid, pid, expected_qty)
     qty = inventory._quantity(qty)
     if qty == 0:
         raise inventory.ValidationError("Quantity must be at least 1.", "quantity")
-    row = con.execute("SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid)).fetchone()
-    if expected_qty is not None and expected_qty != (row["quantity"] if row else 0):
-        raise RuleError("Parts on this repair changed. Review the quantity before trying again.")
-    if row and row["quantity"] + qty > inventory.MAX_QUANTITY:
+    if old + qty > inventory.MAX_QUANTITY:
         raise inventory.ValidationError(f"Quantity cannot exceed {inventory.MAX_QUANTITY}.", "quantity")
     inventory._move_stock(con, pid, -qty)
     con.execute(
@@ -188,18 +217,27 @@ def add_ticket_part(con, tid, pid, qty=1, *, expected_qty=None):
 @db.atomic
 def remove_ticket_part(con, tid, pid, *, expected_qty=None):
     _parts_editable(con, tid)
-    if not inventory._valid_id(pid):
-        raise inventory.NotFound(f"part {pid}")
-    row = con.execute(
-        "SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid)
-    ).fetchone()
-    if expected_qty is not None and expected_qty != (row["quantity"] if row else 0):
-        raise RuleError("Parts on this repair changed. Review the quantity before trying again.")
-    if row is None:
+    old = _ticket_part_qty(con, tid, pid, expected_qty)
+    if not old:
         raise inventory.NotFound(f"part {pid} on ticket {tid}")
-    inventory._move_stock(con, pid, row["quantity"])
+    inventory._move_stock(con, pid, old)
     con.execute("DELETE FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid))
     con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
+
+
+@db.atomic
+def set_ticket_part_qty(con, tid, pid, qty, *, expected_qty=None):
+    _parts_editable(con, tid)
+    old = _ticket_part_qty(con, tid, pid, expected_qty)
+    if not old:
+        raise inventory.NotFound(f"part {pid} on ticket {tid}")
+    qty = inventory._quantity(qty)
+    if qty == 0:
+        raise inventory.ValidationError("Quantity must be at least 1; use remove to delete the line.", "quantity")
+    if qty != old:
+        inventory._move_stock(con, pid, old - qty)
+        con.execute("UPDATE ticket_parts SET quantity=? WHERE ticket_id=? AND component_id=?", (qty, tid, pid))
+        con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
 
 
 def list_customers(con, search=None, limit=None):
@@ -263,16 +301,20 @@ def list_tickets(con, search=None, status=None, picked_up=None, paid=None, custo
 
 
 def stats(con):
-    def count(sql):
-        return con.execute(sql).fetchone()[0]
-
-    yes = count("SELECT COUNT(*) FROM tickets WHERE closed=1 AND repaired=1")
-    no = count("SELECT COUNT(*) FROM tickets WHERE closed=1 AND repaired=0")
+    # One statement keeps all dashboard counts on the same read snapshot.
+    pending_repairs, pending_payments, yes, no, out_of_stock = con.execute(
+        "SELECT COUNT(CASE WHEN closed=0 THEN 1 END), "
+        "COUNT(CASE WHEN picked_up=1 AND paid=0 THEN 1 END), "
+        "COUNT(CASE WHEN closed=1 AND repaired=1 THEN 1 END), "
+        "COUNT(CASE WHEN closed=1 AND repaired=0 THEN 1 END), "
+        "(SELECT COUNT(*) FROM components WHERE quantity=0) "
+        "FROM tickets"
+    ).fetchone()
     return {
-        "pending_repairs": count("SELECT COUNT(*) FROM tickets WHERE closed=0"),
-        "pending_payments": count("SELECT COUNT(*) FROM tickets WHERE picked_up=1 AND paid=0"),
+        "pending_repairs": pending_repairs,
+        "pending_payments": pending_payments,
         "repaired_yes": yes,
         "repaired_no": no,
         "repair_rate": yes / (yes + no) if yes + no else None,
-        "out_of_stock": count("SELECT COUNT(*) FROM components WHERE quantity=0"),
+        "out_of_stock": out_of_stock,
     }

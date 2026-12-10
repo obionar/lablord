@@ -4,6 +4,7 @@
 <div class="ms-panel__body repair-columns">
 <div class="ms-stack" role="group" aria-label="Status">
 <input type="hidden" name="state_snapshot" value="{{ state_snapshot }}">
+<input type="hidden" name="prices_snapshot" value="{{ snapshots.prices }}">
 <div class="repair-control-stack">
 <div class="ms-field"><label class="ms-label" for="repair-state">Repair status</label><select id="repair-state" name="state">
 {% for value, label in [('open', 'Open'), ('repaired', 'Closed · repaired'), ('not-repaired', 'Closed · not repaired')] %}

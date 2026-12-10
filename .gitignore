@@ -1,5 +1,6 @@
 data/
 demo/
 .venv/
+.deps/
 __pycache__/
 *.pyc

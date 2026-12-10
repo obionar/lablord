@@ -1,4 +1,23 @@
+import json
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
 from . import core, db
+
+
+DEMO_FIXTURE = Path(__file__).with_name("fixtures") / "demo.json"
+DEMO_COLUMNS = {
+    "locations": ("id", "name", "notes", "created_at"),
+    "categories": ("id", "name", "notes", "created_at"),
+    "components": ("id", "name", "category_id", "location_id", "quantity", "value", "package",
+                   "notes", "datasheet_url", "created_at", "updated_at"),
+    "customers": ("id", "name", "phone", "mail", "location", "notes", "created_at"),
+    "tickets": ("id", "customer_id", "device_type", "brand", "model", "serial", "reported_issue",
+                "repair_report", "closed", "picked_up", "paid", "repaired", "parts_cents",
+                "repair_cents", "created_at", "updated_at"),
+    "ticket_parts": ("ticket_id", "component_id", "quantity"),
+}
 
 CATEGORIES = [
     (1, "Resistors", "Through-hole and SMD fixed resistors."),
@@ -112,3 +131,33 @@ def seed(con, force=False):
     core.add_ticket_part(con, t1, parts[1], 2)
     core.add_ticket_part(con, t1, parts[14], 1)
     return {t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in tables}
+
+
+@db.atomic
+def import_demo(con):
+    """Load the bundled snapshot, including stock remaining after repairs."""
+    try:
+        data = json.loads(DEMO_FIXTURE.read_text(encoding="utf-8"))
+        if data["fixture_version"] != 1:
+            raise ValueError("unsupported fixture version")
+        # SQLite writes UTC timestamps. End yesterday so a live edit never
+        # predates a simulated intake or report from later today.
+        yesterday = datetime.now(timezone.utc).date() - timedelta(days=1)
+        delta = yesterday - date.fromisoformat(data["anchor_date"])
+        for table, columns in DEMO_COLUMNS.items():
+            if con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                raise core.RuleError("database is not empty; demo import requires a fresh database")
+            rows = data[table]
+            if not isinstance(rows, list):
+                raise ValueError(f"{table} must be a list")
+            sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})"
+            for row in rows:
+                if not isinstance(row, dict) or row.keys() != set(columns):
+                    raise ValueError(f"unexpected columns in {table} row")
+                for column in ("created_at", "updated_at"):
+                    if column in columns:
+                        shifted = datetime.fromisoformat(row[column]) + delta
+                        row[column] = shifted.isoformat(sep=" ", timespec="seconds")
+                con.execute(sql, tuple(row[column] for column in columns))
+    except (KeyError, TypeError, ValueError, sqlite3.IntegrityError) as exc:
+        raise ValueError(f"invalid demo fixture: {exc}") from exc

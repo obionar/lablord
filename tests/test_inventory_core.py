@@ -218,6 +218,42 @@ class CategoriesAndLocations(Base):
         with self.assertRaises(core.ValidationError):
             core.create_location(self.con, "drawer a1")
 
+    def test_colliding_numeric_references_require_an_explicit_selector(self):
+        named_category = core.create_category(self.con, "01")
+        named_location = core.create_location(self.con, "1")
+        for field, value, rid in (("category", "01", named_category),
+                                  ("location", "1", named_location)):
+            with self.subTest(field=field):
+                for operation in (lambda ref: core.create_component(self.con, "Part", **ref),
+                                  lambda ref: core.update_component(self.con, 1, **ref),
+                                  lambda ref: core.list_components(self.con, **ref)):
+                    with self.assertRaisesRegex(core.ValidationError, r"Ambiguous.*id:1.*name:") as cm:
+                        operation({field: value})
+                    self.assertEqual(cm.exception.field, field)
+                part = core.create_component(self.con, "By ID", **{field: "id:1"})
+                self.assertEqual(core.get_component(self.con, part)[f"{field}_id"], 1)
+                self.assertIn(part, [r["id"] for r in core.list_components(self.con, **{field: 1})])
+                core.update_component(self.con, part, **{field: f"name:{value}"})
+                self.assertEqual([r["id"] for r in core.list_components(self.con, **{field: f"name:{value}"})],
+                                 [part])
+                self.assertEqual(core.get_component(self.con, part)[f"{field}_id"], rid)
+
+    def test_explicit_references_do_not_fall_back(self):
+        location = core.create_location(self.con, "999")
+        category = core.create_category(self.con, "none")
+        self.assertEqual(core.resolve_location(self.con, "999"), location)
+        self.assertEqual(core.resolve_category(self.con, "name:NoNe"), category)
+        self.assertIsNone(core.resolve_category(self.con, "none"))
+        for ref in ("id:999", "name:1", "id:one", "id:", "id:" + "9" * 5000):
+            with self.subTest(ref=ref[:20]), self.assertRaises(core.ValidationError):
+                core.resolve_location(self.con, ref)
+
+    def test_numeric_reference_matching_one_row_is_unambiguous(self):
+        self.assertEqual(core.resolve_category(self.con, "2"), 2)
+        core.update_category(self.con, 2, name="02")
+        self.assertEqual(core.resolve_category(self.con, "02"), 2)
+        self.assertEqual(core.resolve_category(self.con, "id:02"), 2)
+
     def test_numeric_category_name(self):
         cid = core.create_category(self.con, "0805")
         pid = core.create_component(self.con, "SMD resistor", category="0805")
@@ -233,11 +269,12 @@ class CategoriesAndLocations(Base):
 
 class ExportAndSeed(Base):
     def test_export_json_shape(self):
-        data = core.export_data(self.con)
+        out = Path(self.tmp.name) / "x.json"
+        export.export(self.con, str(out))
+        data = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(data["schema_version"], db.SCHEMA_VERSION)
         self.assertEqual(len(data["components"]), 28)
         self.assertIn("exported_at", data)
-        json.dumps(data)
 
     def test_export_refuses_database_path(self):
         with self.assertRaises(ValueError):

@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 
-from lablord import core, db, money, seed
+from lablord import core, db, inventory, money, seed
 
 
 class Base(unittest.TestCase):
@@ -107,6 +107,38 @@ class Customers(Base):
 class StatsSeedSearch(Base):
     def test_zero_rate(self):
         self.assertIsNone(core.stats(self.con)["repair_rate"])
+
+    def test_stats_use_one_snapshot_across_a_concurrent_commit(self):
+        self.con.execute("PRAGMA journal_mode=WAL").fetchone()
+        writer = db.connect(self.tmp.name)
+        self.addCleanup(writer.close)
+        customer = core.add_customer(self.con, "Customer")
+        ticket = core.create_ticket(self.con, customer)
+        part = inventory.create_component(self.con, "Test part")
+        reader = self.con
+
+        class InterleavedReader:
+            committed = False
+
+            def execute(self, *args, **kwargs):
+                cursor = reader.execute(*args, **kwargs)
+                if not self.committed:
+                    with db.transaction(writer):
+                        core.set_status(writer, ticket, "closed")
+                        core.set_toggle(writer, ticket, "repaired", 1)
+                        core.set_toggle(writer, ticket, "picked_up", 1)
+                        inventory.adjust_quantity(writer, part, 1)
+                    self.committed = True
+                return cursor
+
+        self.assertEqual(core.stats(InterleavedReader()), {
+            "pending_repairs": 1, "pending_payments": 0, "repaired_yes": 0,
+            "repaired_no": 0, "repair_rate": None, "out_of_stock": 1,
+        })
+        self.assertEqual(core.stats(reader), {
+            "pending_repairs": 0, "pending_payments": 1, "repaired_yes": 1,
+            "repaired_no": 0, "repair_rate": 1.0, "out_of_stock": 0,
+        })
 
     def test_seed_guard(self):
         seed.seed(self.con)
