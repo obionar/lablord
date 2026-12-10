@@ -745,8 +745,11 @@ def create_app(data_dir, shop_name="LabLord"):
     return app
 
 
-def run(data_dir, port=8000):
+def run(data_dir, port=None):
     import config
+
+    if port is None:
+        port = config.DEFAULT_PORT
     app = create_app(data_dir, getattr(config, "SHOP_NAME", "LabLord"))
     app.run(host="127.0.0.1", port=port, quiet=True)
     return 0

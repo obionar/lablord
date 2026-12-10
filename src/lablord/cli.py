@@ -82,6 +82,8 @@ def _confirm(label, args):
 
 
 def _build_parser():
+    from config import DEFAULT_PORT
+
     parser = argparse.ArgumentParser(prog="lablord", description="LabLord — repair-shop manager with parts inventory.")
     parser.add_argument("--data-dir", metavar="PATH", help="data directory (default: app data/)")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -169,7 +171,7 @@ def _build_parser():
     p = sub.add_parser("stats"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("export"); p.add_argument("--out")
     p = sub.add_parser("seed"); p.add_argument("--force", action="store_true")
-    p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8000)
+    p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=DEFAULT_PORT, help="loopback port (default: %(default)s)")
     return parser
 
 

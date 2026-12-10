@@ -12,13 +12,15 @@ and this script uses fixture IDs and mutates records. Stop the server after test
 """
 import os
 import re
+import runpy
 import shutil
 import sys
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-BASE = os.environ.get("LABLORD_URL", "http://127.0.0.1:8000")
+DEFAULT_PORT = runpy.run_path(str(Path(__file__).resolve().parents[1] / "config.py"))["DEFAULT_PORT"]
+BASE = os.environ.get("LABLORD_URL", f"http://127.0.0.1:{DEFAULT_PORT}")
 CHROME = os.environ.get("CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
 SHOTS = Path(os.environ.get("SHOTS", "demo/shots"))
 

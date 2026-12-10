@@ -58,7 +58,7 @@ lablord [--data-dir PATH] COMMAND
   stats     [--json]
   export    [--out PATH]        # .sql -> SQL dump, else JSON; no --out prints JSON
   seed      [--force]           # synthetic data; refuses a non-empty DB unless --force
-  serve     [--port 8000]       # web UI (needs the venv); loopback only
+  serve     [--port 18743]       # web UI (needs the venv); loopback only
 ```
 
 Exit codes: 0 ok, 1 error (stderr), 2 usage. `--json` gives machine-readable output for scripts and agents. `--category`/`--location` accept an id, a name, or `none`. Every destructive delete asks for confirmation; scripts and agents must pass `--yes`.
@@ -115,7 +115,7 @@ Or stop the app before copying `lablord.db` — copying a live database mid-writ
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python bin/lablord --data-dir demo serve   # http://127.0.0.1:8000
+.venv/bin/python bin/lablord --data-dir demo serve   # http://127.0.0.1:18743
 ```
 
 Server-rendered pages (dashboard, customers, tickets, parts, categories, locations) with htmx live search and inline updates; every form also works without JavaScript. The ticket page separates repair details, status/payments, and repair report/parts-used into sharp panels; part actions preserve drafts elsewhere and a print summary uses saved values only. The web layer is a thin adapter over the same core rules as the CLI. Binds 127.0.0.1 only; Host + Origin/CSRF guards; framing headers on every response; UTF-8 form handling; no telemetry.
@@ -129,17 +129,17 @@ One process plus one data file. From a checkout:
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python bin/lablord --data-dir /path/to/data serve --port 8000
+.venv/bin/python bin/lablord --data-dir /path/to/data serve --port 18743
 ```
 
-Point `--data-dir` at a persistent directory and back it up with `export`. Keep it on loopback: the app rejects non-loopback Host and Origin headers by design, and auth is not built in. To use it from another machine, tunnel the port over SSH (`ssh -L 8000:127.0.0.1:8000 user@host`) and open `http://127.0.0.1:8000`. Optional systemd user service:
+The loopback port defaults to 18743 (`DEFAULT_PORT` in `config.py`). Point `--data-dir` at a persistent directory and back it up with `export`. Keep it on loopback: the app rejects non-loopback Host and Origin headers by design, and auth is not built in. To use it from another machine, tunnel the port over SSH (`ssh -L 18743:127.0.0.1:18743 user@host`) and open `http://127.0.0.1:18743`. Optional systemd user service:
 
 ```ini
 [Unit]
 Description=LabLord repair shop
 [Service]
 WorkingDirectory=%h/dev/lablord
-ExecStart=%h/dev/lablord/.venv/bin/python %h/dev/lablord/bin/lablord --data-dir %h/dev/lablord/data serve --port 8000
+ExecStart=%h/dev/lablord/.venv/bin/python %h/dev/lablord/bin/lablord --data-dir %h/dev/lablord/data serve --port 18743
 UMask=0077
 Restart=on-failure
 [Install]
