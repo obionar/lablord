@@ -3,23 +3,23 @@
 Prerequisites: a separate test environment with Playwright and Chromium.
   scratch=$(mktemp -d)
   ./bin/lablord --data-dir "$scratch" seed
+  ./bin/lablord --data-dir "$scratch" auth setup
   ./bin/lablord --data-dir "$scratch" serve &
-  SHOTS="$scratch/shots" CHROME=/path/to/chromium python3 tests/browser_check.py
+  LABLORD_URL=http://127.0.0.1:18743 SHOTS="$scratch/shots" CHROME=/path/to/chromium python3 tests/browser_check.py
 
 Use a new scratch directory every run. Forced reseeding does not reset IDs,
 and this script uses fixture IDs and mutates records. Stop the server after testing.
 """
+import getpass
 import os
 import re
-import runpy
 import shutil
 import sys
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
-DEFAULT_PORT = runpy.run_path(str(Path(__file__).resolve().parents[1] / "config.py"))["DEFAULT_PORT"]
-BASE = os.environ.get("LABLORD_URL", f"http://127.0.0.1:{DEFAULT_PORT}")
+BASE = os.environ["LABLORD_URL"]
 CHROME = os.environ.get("CHROME") or shutil.which("chromium") or shutil.which("google-chrome")
 SHOTS = Path(os.environ.get("SHOTS", "demo/shots"))
 
@@ -51,10 +51,21 @@ def main():
         sys.exit("set CHROME=/path/to/chromium (or install chromium on PATH)")
     SHOTS.mkdir(parents=True, exist_ok=True)
 
+    username = input("Disposable operator username: ")
+    password = getpass.getpass("Disposable password: ")
+
+    def login(tab):
+        tab.goto(BASE + "/login")
+        tab.fill('[name="username"]', username)
+        tab.fill('[name="password"]', password)
+        tab.get_by_role("button", name="Sign in").click()
+        tab.wait_for_url(BASE + "/")
+
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=CHROME, headless=True, args=["--no-sandbox"])
         errors = []
         page = browser.new_page(viewport={"width": 1280, "height": 900})
+        login(page)
         no_console_errors(page, errors)
 
         # Dashboard: stats, whole-panel links, white only.
@@ -103,6 +114,20 @@ def main():
         page.get_by_role("link", name="Clear").click()
         expect(rows(page)).to_have_count(28)
         expect(page.locator("#parts-status")).to_have_text("Parts shown: 28.")
+
+        older_filter = re.compile(r"/parts/\?.*[?&]category=&.*[&]stock=out")
+        delayed = []
+        page.route(older_filter, delayed.append)
+        with page.expect_request(older_filter):
+            page.select_option("#stock", label="Out of stock")
+        with page.expect_event("requestfailed", predicate=lambda request: older_filter.search(request.url)):
+            page.select_option("#category", label="Resistors")
+        page.unroute(older_filter)
+        expect(rows(page)).to_have_count(1)
+        expect(page.locator("#parts-status")).to_have_text("Parts shown: 1.")
+        expect(page).to_have_url(re.compile(r"[?&]category=\d+.*[&]stock=out"))
+        page.get_by_role("link", name="Clear").click()
+        expect(rows(page)).to_have_count(28)
 
         page.select_option("#category", label="Resistors")
         expect(rows(page)).to_have_count(5)
@@ -167,7 +192,7 @@ def main():
         expect(rows(page)).to_have_count(28)
 
         # Tickets: badges, totals, filters, live search.
-        page.get_by_role("link", name="Tickets").first.click()
+        page.get_by_role("navigation", name="Primary").get_by_text("Repairs").click()
         expect(page).to_have_title(re.compile("Tickets — LabLord"))
         expect(page.locator("#tickets-results th")).to_have_text(
             ["ID", "Brand", "Model", "Device type", "Customer", "Status"]
@@ -199,7 +224,7 @@ def main():
         # Ticket 1: parts-used window consumes and restores stock.
         page.locator("#tickets-results tbody tr", has_text="X1").get_by_role("link").first.click()
         expect(page).to_have_url(re.compile(r"/tickets/1(?:\?.*)?$"))
-        expect(page.locator("#repair-work > section").first.get_by_role("heading")).to_have_text("Repair details")
+        expect(page.locator("#repair-work > section").first.get_by_role("heading")).to_have_text("Repair #1 · Acme X1")
         expect(page.locator("#repair-work > section").nth(1).get_by_role("heading")).to_have_text("Status and payments")
         expect(page.locator("#repair-work > section").nth(2).locator(".ms-panel__header")).to_have_text("Repair report and parts used")
         expect(page.locator("#repair-details #repair_report")).to_have_count(0)
@@ -252,7 +277,7 @@ def main():
         page.get_by_role("button", name="Create repair").click()
         expect(page).to_have_url(re.compile(r"/tickets/\d+(\?.*)?$"))
         tid = int(page.url.split("?")[0].rsplit("/", 1)[1])
-        expect(page.locator("#repair-meta")).to_contain_text(f"#{tid}")
+        expect(page.locator("#repair-title")).to_contain_text(f"#{tid} · Browser Check")
         page.select_option("#repair-state", label="Closed · repaired")
         page.select_option("#repair-pickup", label="Picked up")
         page.select_option("#repair-payment", label="Paid")
@@ -293,7 +318,10 @@ def main():
         expect(page.locator("#customers-results tbody tr")).to_have_count(4)
 
         # Categories: create, rename, delete.
-        page.get_by_role("link", name="Categories").first.click()
+        page.get_by_role("link", name="Inventory").click()
+        inventory = page.get_by_role("navigation", name="Inventory")
+        expect(inventory.get_by_role("link")).to_have_text(["Parts", "Categories", "Locations"])
+        inventory.get_by_text("Categories").click()
         expect(page.locator("tbody tr")).to_have_count(7)
         page.get_by_role("link", name="New category").click()
         page.fill("#name", "Browser category")
@@ -309,7 +337,7 @@ def main():
         expect(page.locator("tbody tr")).to_have_count(7)
 
         # Locations: create, rename, delete.
-        page.get_by_role("link", name="Locations").first.click()
+        inventory.get_by_text("Locations").click()
         expect(page.locator("tbody tr")).to_have_count(6)
         page.get_by_role("link", name="New location").click()
         page.fill("#name", "Browser shelf")
@@ -327,14 +355,31 @@ def main():
         page.goto(f"{BASE}/parts/999999")
         expect(page.locator("h2")).to_have_text("Not found")
 
-        # Mobile: no page-level horizontal scroll, six-section nav available.
+        # Mobile: same links, keyboard disclosure and outside dismissal.
         page.set_viewport_size({"width": 320, "height": 700})
         page.goto(BASE + "/")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        assert page.locator("summary.ms-nav-toggle").is_visible()
-        page.locator("summary.ms-nav-toggle").click()
-        expect(page.locator(".ms-nav--mobile")).to_be_visible()
-        expect(page.locator(".ms-nav--mobile a")).to_have_count(6)
+        primary = page.get_by_role("navigation", name="Primary")
+        expect(primary.get_by_role("link")).to_have_text(["Customers", "Repairs", "Inventory"])
+        expect(page.get_by_role("button", name="Settings (unavailable)")).to_be_disabled()
+        menu = page.locator("#account summary")
+        profile = page.get_by_role("link", name="View Profile")
+        menu.press("Enter")
+        page.keyboard.press("Tab")
+        expect(profile).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(menu).to_be_focused()
+        expect(profile).to_be_hidden()
+        menu.click()
+        page.locator("body").click(position={"x": 4, "y": 4})
+        expect(profile).to_be_hidden()
+        primary.get_by_text("Inventory").click()
+        inventory.get_by_text("Locations").click()
+        expect(inventory.locator("[aria-current]")).to_have_text("Locations")
+        page.go_back()
+        expect(inventory.locator("[aria-current]")).to_have_text("Parts")
+        page.locator(".ms-brand").click()
+        expect(page).to_have_url(BASE + "/")
         page.screenshot(path=str(SHOTS / "mobile.png"), full_page=True)
         page.goto(BASE + "/tickets/1")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
@@ -353,9 +398,15 @@ def main():
         # No-JS: search, adjust, and ticket parts all work as plain forms.
         ctx = browser.new_context(java_script_enabled=False, viewport={"width": 1280, "height": 900})
         plain = ctx.new_page()
+        login(plain)
         no_console_errors(plain, errors)
         plain.goto(BASE + "/parts/")
         expect(rows(plain)).to_have_count(28)
+        plain.locator("#account summary").click()
+        expect(plain.locator('form[action="/logout"][method="post"] button')).to_be_visible()
+        plain.get_by_role("link", name="View Profile").click()
+        expect(plain).to_have_url(BASE + "/profile")
+        plain.get_by_role("link", name="Inventory").click()
         plain.fill("#q", "1n4148")
         plain.press("#q", "Enter")
         expect(plain).to_have_url(re.compile(r"q=1n4148"))
@@ -399,6 +450,7 @@ def main():
 
         page.fill("#repair_report", "Keep this local draft")
         other = browser.new_page()
+        login(other)
         other.goto(BASE + "/tickets/1")
         other.fill("#repair_report", "Report saved in another tab")
         other.get_by_role("button", name="Save report").click()
@@ -420,6 +472,7 @@ def main():
 
         # A stalled request must not suppress all later checks.
         stalled = browser.new_page()
+        login(stalled)
         stalled.add_init_script("""(() => {
           const fetchVersion = window.fetch.bind(window);
           let first = true;

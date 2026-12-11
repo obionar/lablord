@@ -7,7 +7,12 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.error import URLError
-from urllib.request import urlopen
+from http.cookiejar import CookieJar
+from urllib.parse import urlencode
+from urllib.request import HTTPCookieProcessor, build_opener
+import re
+import secrets
+import sys
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "bin" / "lablord"
 ENV = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTHONHOME", "NOTIFY_SOCKET")}
@@ -22,20 +27,25 @@ def check(store):
         return json.loads(output) if "--json" in args else output
 
     cli("init")
+    sys.path.insert(0, str(LAUNCHER.parents[1] / "src"))
+    from lablord import operator
+    password = secrets.token_urlsafe(24)
+    operator.save(store, "smoke", password)
+    browser = build_opener(HTTPCookieProcessor(CookieJar()))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
 
-    def get(path):
-        with urlopen(url + path, timeout=2) as response:
+    def get(path, data=None):
+        with browser.open(url + path, data, timeout=4) as response:
             return response.read().decode("utf-8")
 
     with subprocess.Popen([*command, "serve", "--port", str(port)], env=ENV, stdout=subprocess.DEVNULL) as server:
         try:
             for _ in range(50):
                 try:
-                    get("/")
+                    login = get("/login")
                     break
                 except URLError:
                     if server.poll() is not None:
@@ -44,6 +54,8 @@ def check(store):
             else:
                 raise RuntimeError("LabLord never answered on loopback")
 
+            token = re.search(r'name="_csrf" value="([^"]+)"', login)[1]
+            assert "Pending repairs" in get("/login", urlencode(dict(username="smoke", password=password, _csrf=token)).encode())
             cid = str(cli("customers", "add", "--name", "Smoke customer", "--json")["id"])
             assert cli("customers", "show", cid, "--json")["customer"]["name"] == "Smoke customer"
             tid = str(cli("tickets", "new", "--customer", cid, "--model", "Bench Smoke",

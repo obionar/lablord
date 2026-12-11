@@ -3,7 +3,7 @@ import re
 import tempfile
 import unittest
 
-from lablord import core, db, seed
+from lablord import core, db, inventory, seed
 from lablord.web import app as web
 
 
@@ -19,6 +19,10 @@ def render_factory():
 def ticket_snapshots(client, path):
     _, _, body = client.get(path)
     return dict(re.findall(r'name="(details_snapshot|report_snapshot|prices_snapshot)" value="([^"]+)"', body))
+
+
+def delete_confirmation(body):
+    return dict(re.findall(r'name="(expected_closed|delete_generation|delete_snapshot|cascade_snapshot)" value="([^"]+)"', body))
 
 
 class Base(unittest.TestCase):
@@ -47,6 +51,18 @@ class Guards(unittest.TestCase):
 
 
 class Pages(Base):
+    def test_textareas_preserve_saved_leading_newlines(self):
+        core.edit_customer(self.con, 1, notes="\nNotes")
+        core.edit_ticket(self.con, 1, reported_issue="\nIssue", repair_report="\nReport")
+        customer = web.page_customer(self.con, self.render, 1).body
+        ticket = web.page_ticket(self.con, self.render, 1).body
+        for field, value, body in (("notes", "Notes", customer), ("reported_issue", "Issue", ticket),
+                                   ("repair_report", "Report", ticket)):
+            with self.subTest(field=field):
+                # HTML consumes one initial LF after the opening tag.
+                content, = re.findall(rf'<textarea[^>]* name="{field}"[^>]*>(.*?)</textarea>', body, re.S)
+                self.assertEqual(content.removeprefix("\n"), "\n" + value)
+
     def test_dashboard(self):
         r = web.page_dashboard(self.con, self.render)
         self.assertEqual(r.status, 200)
@@ -175,6 +191,9 @@ class Polish(Base):
         r = web.page_ticket(self.con, self.render, 1)
         self.assertIn("Updated ", r.body)
         self.assertIn("data-local-time", r.body)
+        details = r.body.split('id="repair-details"')[1].split('</section>')[0]
+        for item in ("Repair #1 · Acme X1", "Ada Lovelace", 'id="serial"', "Print summary"):
+            self.assertIn(item, details)
 
     def test_delete_confirms_name_record(self):
         r = web.page_ticket(self.con, self.render, 1)
@@ -195,10 +214,28 @@ class Polish(Base):
 
 
 class Actions(Base):
+    def test_removed_ticket_part_selection_survives_rejection(self):
+        from lablord import inventory
+        from test_inventory_web import Client
+
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
+        pid = inventory.create_component(self.con, "Temporary part")
+        path = "/tickets/1"
+        self.assertIn(f'<option value="{pid}"', client.get(path)[2])
+        inventory.delete_component(self.con, pid)
+
+        for headers in ({}, {"HX-Request": "true"}):
+            with self.subTest(headers=headers):
+                status, _, body = client.post(path, {"action": "add-part", "part_id": str(pid), "qty": "3",
+                                                     "parts_snapshot": "1"}, headers=headers)
+                self.assertEqual(status, 200)
+                self.assertIn(f'<option value="{pid}" selected>Part #{pid} is unavailable</option>', body)
+                self.assertIn('id="qty" name="qty" type="number" min="1" step="1" value="3"', body)
+
     def test_ticket_freshness_changes_only_for_changed_sections(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         path = "/tickets/1"
         status, headers, body = client.get(path + "/version")
         self.assertEqual(status, 200)
@@ -215,9 +252,14 @@ class Actions(Base):
         latest = json.loads(client.get(path + "/version")[2])
         self.assertEqual({key for key in current if current[key] != latest[key]}, {"parts_version"})
 
+        core.edit_customer(self.con, 1, name="Augusta Lovelace")
+        renamed = json.loads(client.get(path + "/version")[2])
+        self.assertEqual({key for key in latest if latest[key] != renamed[key]}, {"customer_version"})
+        self.assertIn('name="customer_version" value="' + renamed["customer_version"] + '"', client.get(path)[2])
+
         core.delete_customer(self.con, 1)
         anonymized = json.loads(client.get(path + "/version")[2])
-        self.assertEqual({key for key in latest if latest[key] != anonymized[key]}, {"customer_version"})
+        self.assertEqual({key for key in renamed if renamed[key] != anonymized[key]}, {"customer_version"})
         self.assertIn('name="customer_version" value="' + anonymized["customer_version"] + '"', client.get(path)[2])
 
         core.delete_ticket(self.con, 1)
@@ -226,7 +268,7 @@ class Actions(Base):
     def test_stale_ticket_forms_preserve_drafts_without_overwriting_other_edits(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         snapshots = ticket_snapshots(client, "/tickets/1")
         self.assertEqual(len(snapshots), 3)
         core.edit_ticket(self.con, 1, brand="New CLI brand", repair_report="New CLI report")
@@ -292,7 +334,7 @@ class Actions(Base):
     def test_customer_save(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         path = "/customers/1"
         snapshot = dict(re.findall(r'name="(edit_snapshot)" value="([^"]+)"', client.get(path)[2]))
         status, headers, _ = client.post(path, {**snapshot, "name": "Ada2"}, headers={"HX-Request": "true"})
@@ -331,7 +373,7 @@ class Actions(Base):
     def test_web_cascade_refuses_replaced_ticket_even_when_count_is_unchanged(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         cid = core.add_customer(self.con, "Concurrent Customer")
         original = core.create_ticket(self.con, cid)
         path = f"/customers/{cid}"
@@ -342,7 +384,7 @@ class Actions(Base):
         snapshot = match[1]
         core.delete_ticket(self.con, original)
         added = core.create_ticket(self.con, cid)
-        status, _, body = client.post(path + "/delete", {"cascade": "1", "cascade_snapshot": snapshot})
+        status, _, body = client.post(path + "/delete", {**delete_confirmation(body), "cascade": "1", "cascade_snapshot": snapshot})
         self.assertEqual(status, 200)
         self.assertIn("repair list changed", body)
         self.assertEqual(core.get_ticket(self.con, added)["customer_id"], cid)
@@ -355,31 +397,40 @@ class Actions(Base):
         self.con.execute("PRAGMA journal_mode=WAL").fetchone()
         cid = core.add_customer(self.con, "Concurrent Customer")
         original = core.create_ticket(self.con, cid, model="OriginalModel")
+        _, original_scope = core.customer_cascade_scope(self.con, cid)
         path = f"/customers/{cid}"
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         list_tickets = core.list_tickets
 
         def replace_after_list(connection, *args, **kwargs):
             rows = list_tickets(connection, *args, **kwargs)
-            core.delete_ticket(self.con, original)
-            core.create_ticket(self.con, cid, model="ReplacementModel")
+            with db.transaction(self.con):
+                core.edit_customer(self.con, cid, name="Renamed Customer")
+                core.delete_ticket(self.con, original)
+                core.create_ticket(self.con, cid, model="ReplacementModel")
+                core.create_ticket(self.con, cid, model="SecondReplacementModel")
             return rows
 
         with patch.object(core, "list_tickets", side_effect=replace_after_list):
             _, _, body = client.get(path)
         self.assertIn("OriginalModel", body)
         self.assertNotIn("ReplacementModel", body)
+        self.assertIn("Delete <strong>Concurrent Customer</strong>", body)
+        self.assertIn("Also delete their repairs (1, all shown above)", body)
         snapshot, = re.findall(r'name="cascade_snapshot" value="([^"]+)"', body)
-        status, _, body = client.post(path + "/delete", {"cascade": "1", "cascade_snapshot": snapshot})
+        self.assertEqual(snapshot, original_scope)
+        status, _, body = client.post(path + "/delete", {**delete_confirmation(body), "cascade": "1", "cascade_snapshot": snapshot})
         self.assertEqual(status, 200)
         self.assertIn("repair list changed", body)
-        self.assertEqual(core.list_tickets(self.con, customer_id=cid)[0]["model"], "ReplacementModel")
+        self.assertEqual({row["model"] for row in core.list_tickets(self.con, customer_id=cid)},
+                         {"ReplacementModel", "SecondReplacementModel"})
 
     def test_stale_htmx_cascade_swaps_only_repair_management(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
-        _, _, body = client.post("/customers/1/delete", {"cascade": "1", "cascade_snapshot": "stale"},
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
+        confirmation = delete_confirmation(client.get("/customers/1")[2])
+        _, _, body = client.post("/customers/1/delete", {**confirmation, "cascade": "1", "cascade_snapshot": "stale"},
                                  headers={"HX-Request": "true"})
         self.assertIn('id="customer-repair-management"', body)
         self.assertIn("repair list changed", body)
@@ -389,11 +440,11 @@ class Actions(Base):
         from test_inventory_web import Client
         from lablord import inventory
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         path = "/tickets/1"
         original = client.get(path)[2]
         self.assertIn("Parts used return to stock", original)
-        confirmation = dict(re.findall(r'name="(expected_closed)" value="([^"]+)"', original))
+        confirmation = delete_confirmation(original)
         before = inventory.get_component(self.con, 2)["quantity"]
         core.set_status(self.con, 1, "closed")
 
@@ -405,15 +456,82 @@ class Actions(Base):
         self.assertEqual(inventory.get_component(self.con, 2)["quantity"], before)
         self.assertEqual(client.post(path + "/delete")[0], 409)
 
-        refreshed = dict(re.findall(r'name="(expected_closed)" value="([^"]+)"', body))
+        refreshed = delete_confirmation(body)
         self.assertEqual(client.post(path + "/delete", refreshed)[0], 303)
         self.assertEqual(client.get(path)[0], 404)
         self.assertEqual(inventory.get_component(self.con, 2)["quantity"], before)
 
+    def test_ticket_delete_confirmation_changes_on_reset_and_survives_reopen(self):
+        from pathlib import Path
+
+        from lablord import inventory
+        from test_inventory_web import Client
+
+        path = "/tickets/1"
+        original_app = Client(web.create_app(self.tmp.name), self.tmp.name)
+        db_file = Path(self.tmp.name) / db.FILENAME
+        before_open = db_file.read_bytes()
+        original = delete_confirmation(original_app.get(path)[2])
+        self.assertEqual(db_file.read_bytes(), before_open)
+        self.con.close()
+        db.initialize(self.tmp.name, populate=seed.seed, overwrite=True)
+        same_process = delete_confirmation(original_app.get(path)[2])
+        restarted_app = Client(web.create_app(self.tmp.name), self.tmp.name)
+        after_restart = delete_confirmation(restarted_app.get(path)[2])
+
+        self.assertEqual(original["expected_closed"], after_restart["expected_closed"])
+        self.assertNotEqual(original, after_restart)
+        self.assertNotEqual(same_process, after_restart)
+
+        db.initialize(self.tmp.name, populate=seed.seed, overwrite=True)
+        restarted_app = Client(web.create_app(self.tmp.name), self.tmp.name)
+        for stale in (original, after_restart):
+            status, _, body = restarted_app.post(path + "/delete", stale)
+            self.assertEqual(status, 409)
+            self.assertIn("Confirmation is out of date", body)
+
+        current = db.connect(self.tmp.name, create=False)
+        self.addCleanup(current.close)
+        self.assertEqual(core.get_ticket(current, 1)["model"], "X1")
+        self.assertEqual(inventory.get_component(current, 2)["quantity"], 178)
+
+    def test_all_delete_forms_expire_on_reset_and_restore(self):
+        import sqlite3
+        from contextlib import closing
+        from pathlib import Path
+
+        from lablord import export
+        from test_inventory_web import Client
+
+        paths = ("/tickets/1", "/customers/1", "/parts/1", "/categories/1", "/locations/1")
+        self.con.close()
+        app = Client(web.create_app(self.tmp.name), self.tmp.name)
+        first = {path: delete_confirmation(app.get(path)[2]) for path in paths}
+        for path, data in first.items():
+            self.assertTrue(data.get("delete_generation"), path)
+        db.initialize(self.tmp.name, populate=seed.seed, overwrite=True)
+        scratch = Path(self.tmp.name)
+        backup = scratch / "backup.sql"
+        with closing(db.connect(scratch, create=False)) as source:
+            export.export(source, backup)
+            generation = db.store_generation(source)
+        restored = scratch / "restored"
+        restored.mkdir()
+        with closing(sqlite3.connect(restored / db.FILENAME)) as con:
+            con.executescript(backup.read_text())
+            self.assertEqual(db.store_generation(con), generation)
+        reopened = Client(web.create_app(restored), restored)
+        for path, old in first.items():
+            with self.subTest(path=path):
+                self.assertEqual(app.post(path + "/delete", old)[0], 409)
+                current = delete_confirmation(app.get(path)[2])
+                self.assertEqual(reopened.post(path + "/delete", current)[0], 409)
+                self.assertEqual(reopened.get(path)[0], 200)
+
     def test_repair_actions_preserve_drafts_and_require_saved_prices_before_payment(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         path = "/tickets/1"
         status, _, body = client.post(path, {"action": "status", "state": "closed", "state_snapshot": "open,0,0"})
         self.assertEqual(status, 200)
@@ -445,7 +563,7 @@ class Actions(Base):
     def test_stale_status_preserves_payment_and_replayed_return_keeps_ticket_open(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         path = "/tickets/2"
         core.set_toggle(self.con, 2, "paid", 1)
         form = {"action": "status", "state": "not-repaired", "payment": "0", "pickup": "1",
@@ -469,9 +587,9 @@ class Actions(Base):
 
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         snapshots = ticket_snapshots(client, "/tickets/1")
-        with patch.object(web.inventory, "list_components", side_effect=AssertionError("unexpected catalog query")):
+        with patch.object(inventory, "list_components", side_effect=AssertionError("unexpected catalog query")):
             for action, fields in (("report", {"repair_report": "Report"}), ("prices", {"parts": "3.00"})):
                 status, headers, body = client.post(
                     "/tickets/1", {**snapshots, "action": action, **fields}, headers={"HX-Request": "true"},
@@ -484,7 +602,7 @@ class Actions(Base):
     def test_details_and_report_save_only_their_own_fields(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         form = {**ticket_snapshots(client, "/tickets/1"), "brand": "Saved device", "repair_report": "Draft report"}
         status, _, body = client.post("/tickets/1", {**form, "action": "details"})
         self.assertEqual(status, 200)
@@ -504,7 +622,7 @@ class Actions(Base):
     def test_new_customer_intake_and_filtered_back_link(self):
         from test_inventory_web import Client
 
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         status, _, body = client.post("/tickets/new", {
             "customer": "1", "new_customer_name": "New Person", "model": "Draft model",
         })

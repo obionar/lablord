@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}Repair #{{ ticket.id }} photos — {{ shop_name }}{% endblock %}
+{% block content %}
+<h1><a href="/tickets/{{ ticket.id }}">Repair #{{ ticket.id }}</a> · Photos</h1>
+{% include "_photos.html" %}
+{% endblock %}

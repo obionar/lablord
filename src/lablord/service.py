@@ -2,6 +2,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -84,13 +85,13 @@ def render_unit(data_dir, port=8000, scope="user", user=None):
     return "\n".join(lines)
 
 
-def _write_unit(path, text):
+def _write_unit(path, content, mode=0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{UNIT_NAME}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.chmod(tmp, 0o644)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -148,10 +149,67 @@ def install(data_dir, port=8000, scope="user", user=None):
             raise ServiceError(f"{database} must be owned by service user {user}")
         user = account.pw_uid
     path = _unit_path(scope)
-    _write_unit(path, render_unit(data_dir, port, scope, user))
-    _systemctl(scope, "daemon-reload")
-    _systemctl(scope, "enable", UNIT_NAME)
-    _systemctl(scope, "restart", UNIT_NAME)
+    try:
+        old_mode = path.lstat().st_mode
+    except FileNotFoundError:
+        old_unit = None
+    else:
+        if not stat.S_ISREG(old_mode):
+            raise ServiceError(f"refusing to replace non-regular unit at {path}")
+        old_unit = path.read_bytes()
+    fields = "LoadState,ActiveState,UnitFileState,FragmentPath"
+    output = _systemctl(scope, "show", "--all", f"--property={fields}", UNIT_NAME)
+    state = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+    active = state.get("ActiveState")
+    enabled = state.get("UnitFileState")
+    if old_unit is None:
+        restorable = state.get("LoadState") == "not-found" and active == "inactive"
+    else:
+        fragment = state.get("FragmentPath")
+        restorable = (state.get("LoadState") == "loaded" and active in ("active", "inactive", "failed")
+                      and fragment and Path(fragment).resolve() == path.resolve()
+                      and enabled in ("enabled", "disabled", "enabled-runtime"))
+    if not restorable:
+        raise ServiceError(f"cannot safely replace {UNIT_NAME}: unexpected systemd unit or state")
+
+    _write_unit(path, render_unit(data_dir, port, scope, user).encode("utf-8"))
+    enabling = restarting = False
+    try:
+        _systemctl(scope, "daemon-reload")
+        restarting = True
+        _systemctl(scope, "restart", UNIT_NAME)
+        if enabled != "enabled":
+            enabling = True
+            _systemctl(scope, "enable", UNIT_NAME)
+    except (ServiceError, KeyboardInterrupt) as exc:
+        errors = []
+
+        def attempt(action, *args, **kwargs):
+            try:
+                action(*args, **kwargs)
+                return True
+            except (OSError, ServiceError) as error:
+                errors.append(str(error))
+                return False
+
+        if restarting and active != "active":
+            attempt(_systemctl, scope, "stop", UNIT_NAME)
+        if enabling:
+            attempt(_systemctl, scope, "disable", "--no-reload", UNIT_NAME)
+        if old_unit is None:
+            restored = attempt(path.unlink, missing_ok=True)
+        else:
+            restored = attempt(_write_unit, path, old_unit, stat.S_IMODE(old_mode))
+        if restored:
+            if enabling and enabled == "enabled-runtime":
+                attempt(_systemctl, scope, "enable", "--runtime", "--no-reload", UNIT_NAME)
+            reloaded = attempt(_systemctl, scope, "daemon-reload")
+            if reloaded and restarting and active == "active":
+                attempt(_systemctl, scope, "reset-failed", UNIT_NAME)
+                attempt(_systemctl, scope, "restart", UNIT_NAME)
+        if errors:
+            raise ServiceError(f"{exc or 'install interrupted'}; rollback incomplete: {'; '.join(errors)}") from exc
+        raise
     return path
 
 

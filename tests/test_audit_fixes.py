@@ -160,7 +160,7 @@ class AuditFixes(unittest.TestCase):
     def test_invalid_urls_and_numeric_names(self):
         cid = inventory.create_category(self.con, "²")
         self.assertEqual(inventory.resolve_category(self.con, "²"), cid)
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         status, _, body = client.post("/parts/new", {"name": "P", "datasheet_url": "https://[bad"})
         self.assertEqual(status, 200)
         self.assertIn("Datasheet URL must", body)
@@ -172,10 +172,13 @@ class AuditFixes(unittest.TestCase):
 
     def test_stock_filter_refresh_and_history_privacy(self):
         pid = inventory.create_component(self.con, "P", quantity=0)
-        client = Client(web.create_app(self.tmp.name))
+        client = Client(web.create_app(self.tmp.name), self.tmp.name)
         _, _, body = client.get("/customers/")
         self.assertIn('"historyCacheSize":0', body)
-        self.assertIn('localStorage.removeItem("htmx-history-cache")', body)
+        self.assertIn('<script src="/static/app.js" defer></script>', body)
+        self.assertLess(body.index("/static/app.js"), body.index("/static/htmx.min.js"))
+        _, _, script = client.get("/static/app.js")
+        self.assertIn('localStorage.removeItem("htmx-history-cache")', script)
         status, headers, _ = client.post(f"/parts/{pid}/adjust",
             {"delta": "1", "return_to": "/parts/?stock=out"}, headers={"HX-Request": "true"})
         self.assertEqual(status, 200)

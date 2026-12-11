@@ -108,8 +108,10 @@ class InitAndDemo(unittest.TestCase):
         self.assertEqual(con.execute("SELECT name FROM customers").fetchone()[0], "Keep me")
 
     def test_demo_command_initializes_once_and_runs_server(self):
-        def fake_server(data_dir, port, *, ready):
+        def fake_server(data_dir, port, *, ready, unix_socket, demo=False):
+            self.assertTrue(demo)
             self.assertEqual(data_dir, self.demo)
+            self.assertIsNone(unix_socket)
             self.assertTrue((data_dir / db.FILENAME).is_file())
             ready(f"http://127.0.0.1:{port}")
             return 0
@@ -126,11 +128,38 @@ class InitAndDemo(unittest.TestCase):
                 self.assertEqual(self.run_cli("demo", "--no-browser")[0], 0)
             populate.assert_not_called()
 
+    def test_demo_does_not_open_an_existing_arbitrary_store(self):
+        directory = self.root / "other-shop"
+        db.initialize(directory)
+        with mock.patch("lablord.web.app.run", return_value=0) as run:
+            self.assertEqual(self.run_cli("--data-dir", str(directory), "demo", "--no-browser")[0], 1)
+            run.assert_not_called()
+
     def test_demo_refuses_configured_shop(self):
         code, _, err = self.run_cli("--data-dir", str(self.live), "init", "--demo", "--force", "--yes")
         self.assertEqual(code, 1)
         self.assertIn("separate from the configured shop", err)
         self.assertFalse(self.live.exists())
+
+    def test_seed_requires_an_explicit_scratch_target(self):
+        code, _, err = self.run_cli("seed")
+        self.assertEqual(code, 1)
+        self.assertIn("--data-dir", err)
+        self.assertFalse(self.live.exists())
+
+    def test_seed_rejects_an_alias_of_the_configured_shop(self):
+        self.assertEqual(self.run_cli("init")[0], 0)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+        (scratch / db.FILENAME).hardlink_to(self.live / db.FILENAME)
+        code, _, err = self.run_cli("--data-dir", str(scratch), "seed")
+        self.assertEqual(code, 1)
+        self.assertIn("separate from the configured shop", err)
+
+    def test_force_seed_confirmation_names_the_target(self):
+        code, _, err = self.run_cli("--data-dir", str(self.demo), "seed", "--force")
+        self.assertEqual(code, 1)
+        self.assertIn(str(self.demo / db.FILENAME), err)
 
     def test_fresh_init_does_not_replace_database_created_while_staging(self):
         def competing_writer(_staged):
@@ -164,7 +193,7 @@ class InitAndDemo(unittest.TestCase):
     def test_serve_notifies_only_at_web_ready_callback(self):
         self.assertEqual(self.run_cli("init")[0], 0)
 
-        def fake_server(data_dir, port, *, ready):
+        def fake_server(data_dir, port, *, ready, unix_socket):
             notify.assert_not_called()
             ready(f"http://127.0.0.1:{port}")
             notify.assert_called_once_with()

@@ -73,6 +73,8 @@ COMPONENTS = [
 
 @db.atomic
 def seed(con, force=False):
+    if con.execute("SELECT 1 FROM ticket_photos LIMIT 1").fetchone():
+        raise core.RuleError("Cannot reseed a database with repair photos. Use a fresh directory.")
     tables = ("ticket_parts", "tickets", "customers", "components", "categories", "locations")
     if not force:
         for table in tables:
@@ -137,6 +139,7 @@ def seed(con, force=False):
 def import_demo(con):
     """Load the bundled snapshot, including stock remaining after repairs."""
     try:
+        con.execute("CREATE VIEW demo_fixture AS SELECT 1 AS synthetic")
         data = json.loads(DEMO_FIXTURE.read_text(encoding="utf-8"))
         if data["fixture_version"] != 1:
             raise ValueError("unsupported fixture version")

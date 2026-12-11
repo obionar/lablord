@@ -60,24 +60,36 @@ def _cascade_tickets(con, cid):
     return con.execute("SELECT id, closed FROM tickets WHERE customer_id=? ORDER BY id", (cid,)).fetchall()
 
 
-def _cascade_snapshot(cid, tickets):
+def photo_scope(rows):
+    values = sorted((p["ticket_id"], p["id"], p["storage_key"], p["stage"], p["caption"]) for p in rows)
+    return len(values), sha256(repr(values).encode()).hexdigest() if values else ""
+
+
+def ticket_photo_scope(con, tid):
+    return photo_scope(con.execute("SELECT * FROM ticket_photos WHERE ticket_id=?", (tid,)))
+
+
+def customer_delete_scope(con, cid, tickets=None):
+    if tickets is None:
+        tickets = _cascade_tickets(con, cid)
     values = sorted((t["id"], t["closed"]) for t in tickets)
-    return sha256(repr((cid, values)).encode()).hexdigest()
+    count, photos = photo_scope(con.execute(
+        "SELECT p.* FROM ticket_photos p JOIN tickets t ON t.id=p.ticket_id WHERE t.customer_id=?", (cid,)))
+    return len(values), sha256(repr((cid, values, photos)).encode()).hexdigest(), count
 
 
 def customer_cascade_scope(con, cid, tickets=None):
-    if tickets is None:
-        tickets = _cascade_tickets(con, cid)
-    return len(tickets), _cascade_snapshot(cid, tickets)
+    return customer_delete_scope(con, cid, tickets)[:2]
 
 
 @db.atomic
 def delete_customer(con, cid, cascade=False, *, expected_cascade=None):
     get_customer(con, cid)
+    tickets = _cascade_tickets(con, cid)
+    _, snapshot, count = customer_delete_scope(con, cid, tickets)
+    if (expected_cascade is not None or count) and expected_cascade != snapshot:
+        raise RuleError("The repair list changed since confirmation. Review repairs and photos before deleting.")
     if cascade:
-        tickets = _cascade_tickets(con, cid)
-        if expected_cascade is not None and expected_cascade != _cascade_snapshot(cid, tickets):
-            raise RuleError("The repair list changed since confirmation. Review it before deleting.")
         for t in tickets:
             _restore_parts_if_open(con, t)
         con.execute("DELETE FROM tickets WHERE customer_id=?", (cid,))
@@ -152,10 +164,12 @@ def update_prices(con, tid, parts_cents, repair_cents):
 
 
 @db.atomic
-def delete_ticket(con, tid, *, expected_closed=None):
+def delete_ticket(con, tid, *, expected_closed=None, expected_photos=""):
     t = get_ticket(con, tid)
     if expected_closed is not None and t["closed"] != expected_closed:
         raise RuleError("Repair status changed since confirmation. Review the current repair before deleting.")
+    if ticket_photo_scope(con, tid)[1] != expected_photos:
+        raise RuleError("Repair photos changed since confirmation. Review photos before deleting.")
     _restore_parts_if_open(con, t)
     con.execute("DELETE FROM tickets WHERE id=?", (tid,))
 

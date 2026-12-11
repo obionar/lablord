@@ -6,23 +6,24 @@ Single shop, single user. Python + SQLite, CLI-first, with a server-rendered web
 
 ## Status
 
-Milestone 3 complete: one app merging the repair manager and the parts inventory — one CLI, one web app, one database, with parts consumed directly by repair tickets. Loopback-only, single user, no telemetry. Ready to self-host.
+Milestone 3 complete: one app merging the repair manager and the parts inventory — one CLI, one web app, one database, with parts consumed directly by repair tickets. Loopback-only, single user, no telemetry. Provision the local operator before starting the updated web service.
 
 ## Quickstart
 
 ```bash
 # Debian with root in the host or image build:
-apt-get update && apt-get install -y --no-install-recommends python3 python3-bottle python3-jinja2
+apt-get update && apt-get install -y --no-install-recommends python3 python3-bottle python3-jinja2 python3-pil
 # In an unprivileged Debian container, instead run: sh bin/setup-debian-deps
 bin/lablord demo
 ```
 
-`lablord demo` creates the demo database on first run, opens the browser, and keeps the temporary server running until Ctrl+C. Use `--no-browser` on a headless machine or `--port 9000` to choose another port. To create the demo without serving it, run `bin/lablord init --demo`.
+The demo login is `demo:demo` (username `demo`, password `demo`). Never enter real customer information or images in the public demo. `lablord demo` creates the demo database on first run, opens the browser, and keeps the temporary server running until Ctrl+C. Use `--no-browser` on a headless machine or `--port 9000` to choose another port. To create the demo without serving it, run `bin/lablord init --demo`.
 
 When you're ready to set up your shop:
 
 ```bash
-bin/lablord init
+bin/lablord init          # new shop only; skip for an existing database
+bin/lablord auth setup    # once, at an interactive terminal
 bin/lablord serve
 ```
 
@@ -67,11 +68,15 @@ lablord [--data-dir PATH] COMMAND
   categories list|add|show|edit|delete   (add: --name N [--notes]; delete: [--yes])
   locations  list|add|show|edit|delete   (same shape as categories)
   stats     [--json]
+  backup    NEW_DIRECTORY     # database, checksums and original photos
+  restore   BACKUP_DIRECTORY --to NEW_DIRECTORY
+  photos-cleanup [--yes]      # remove unreferenced files after reviewing backup
   export    [--out PATH]        # .sql -> SQL dump, else JSON; no --out prints JSON
   init      [--demo] [--force [--yes]]   # fresh DB in data/ (or demo/ with --demo)
   demo      [--port 18743] [--no-browser] # ensure demo DB, introduce, open browser, serve
-  seed      [--force [--yes]]   # small smoke fixture; refuses a non-empty DB unless --force
-  serve     [--port 18743]       # web UI; loopback; requires initialized DB
+  seed      [--force [--yes]]   # requires a scratch --data-dir; refuses the configured shop
+  auth      setup | passwd  # configure or reset browser credentials locally
+  serve     [--port 18743] [--unix-socket PATH] # web UI; requires initialized DB
   service   install [--scope user|system] [--port 18743] [--user USER]
   service   start|stop [--scope user|system]
   service   status [--scope user|system] [--json]
@@ -91,7 +96,7 @@ Repairs:
 - Picked-up yes→no means the device came back: the ticket auto-reopens and repaired resets to no.
 - Prices lock only while closed AND paid. Reopen to edit a price; any price edit clears paid→no.
 - `total = parts + repair` is derived, never stored or writable. Prices are integer cents (no float).
-- A ticket requires a customer at creation. Deleting a customer keeps repairs anonymized by default (`customer_id` NULL); `--cascade` deletes their tickets too.
+- A ticket requires a customer at creation. Deleting a customer retains repairs and attached photos by default (`customer_id` NULL); `--cascade` deletes their tickets too.
 - Cascade deletion stops if the linked repair set or its open/closed state changes after confirmation. Agents should read `cascade_snapshot` from `customers show ID --json`, confirm that scope, and pass it as `--expected-cascade` on the delete command.
 
 Parts in tickets (quantity consumption, no ledger):
@@ -114,7 +119,7 @@ Definitions: pending repairs = open tickets; pending payments = picked-up + unpa
 
 ## Data model
 
-One SQLite file (`lablord.db`) per data dir, six tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), and `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket). Schema version tracked via `PRAGMA user_version` (v4; older repair DBs migrate automatically); foreign keys enforced per connection.
+One SQLite file (`lablord.db`) per data dir, seven tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket) and `ticket_photos` (metadata and storage keys). Schema version tracked via `PRAGMA user_version` (v5; back up before first use because opening a v4 store automatically adds the photo table); foreign keys enforced per connection.
 
 The v4 migration prevents IDs from being reused going forward. It cannot recover IDs already deleted before migration, so close old tabs and discard old record links before upgrading.
 
@@ -130,16 +135,45 @@ bin/lablord init --demo --force --yes
 
 For an isolated copy, run `bin/lablord --data-dir /path/to/scratch init --demo`. Initialization refuses to replace an existing database without `--force`.
 
+## Repair photos
+
+Install Debian `python3-pil` with JPEG, PNG and WebP support on the host or in the container image. Rootless `setup-debian-deps` only provisions the web framework, not the native image codecs. The regular repair CLI remains independent of Pillow. Use Create & add photos to save a new repair first or open Photos on an existing ticket. Check the repair and device before selecting Intake, During repair, Final or Other. Photos are optional even on closed or paid tickets. Use synthetic images in tests. Originals retain metadata, possibly GPS and serial numbers. Keep originals, thumbnails, previews, captions and backups private. Photos are not printed on customer summaries. Convert unsupported formats such as HEIC before upload.
+
+Removing a customer link does not erase identifying photos. Before `--yes`, check `photo_count` and the linked repairs. For tickets with photos pass `--expected-photos` from `tickets show ID --json` (`photo_snapshot`). For a customer with photos use `--expected-cascade` from `customers show ID --json` (`cascade_snapshot`), even when retaining repairs. If anything changes, review again. Deleting a repair removes its photo references. After verifying backups, run `lablord photos-cleanup` during maintenance to remove orphaned files. Never clean up a partially restored store. Reset/reseed is refused while photos are attached. Backups keep deleted photos until rotated under your retention policy.
+
 ## Backup
 
-Use `lablord export --out backup.sql` for a restorable backup of the whole merged database; the SQL dump includes the schema version. SQL export refuses text containing a zero byte, which SQLite's dump would truncate. The JSON export covers all six tables and is for inspection. Export refuses to overwrite the live database file. Restore into a fresh data dir with:
+Before upgrading, stop writers and make a protected copy of the complete original store, including any SQLite sidecars. Keep it until the upgrade and restore drill pass. Do not start a previous binary against the newer schema. Starting with v5, use a unique new backup directory outside the data directory:
 
 ```bash
-mkdir -p /path/to/restore
-sqlite3 /path/to/restore/lablord.db < backup.sql
+umask 077
+bin/lablord backup /private/backup-001
+bin/lablord restore /private/backup-001 --to /private/restore-check
+bin/lablord --data-dir /private/restore-check stats
 ```
 
-Or stop the app before copying `lablord.db` — copying a live database mid-write can tear.
+This captures the database and referenced originals together. Restore verifies the files and rebuilds previews. The operator credential is intentionally not included; configure access separately. Inspect the restored tickets and their photos before switching stores. Keep another protected copy off the device.
+
+SQL and JSON exports include metadata but **not image bytes**. They are not a full backup. Use `lablord export --out backup.sql` for a database-only dump; choose a new output filename each time. Export never overwrites an existing file. SQL export refuses text containing a zero byte, which SQLite's dump would truncate. The JSON export is for inspection. Restore into a fresh data dir, then verify the database (`integrity_check` should print `ok`; `foreign_key_check` should print nothing):
+
+```bash
+umask 077
+mkdir -p /path/to/restore
+sqlite3 -bail /path/to/restore/lablord.db < backup.sql
+sqlite3 /path/to/restore/lablord.db 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
+```
+
+Stop LabLord before switching to a restored store or copying `lablord.db`. Copying a live database mid-write can tear. Reopen old tabs before editing records in the restored store.
+
+## Browser access and upgrades
+
+Save open drafts and back up the shop before an upgrade. Stage a complete release rather than replacing templates under a running server. From the checkout, run `bin/lablord auth setup` as the service user against the existing initialized store, then restart under the existing supervisor. Do not initialize an existing shop. For another store use `bin/lablord --data-dir PATH auth setup`. The normal `serve` command has no default password, even for demo data. Only `lablord demo` enables `demo:demo`, in memory, without changing `.operator`. Use the default dedicated demo directory or a fresh `init --demo` store. Both listeners return 503 until configured. Verify `/login` and sign in before resuming work. Existing CLI operations do not require browser credentials.
+
+Use a unique password of 15–256 characters. The owner-only `.operator` file contains the username and salted scrypt hash, not the password. Keep the data directory private. SQL and JSON exports omit credentials; provision a new operator on a fresh restore. A full directory backup contains credentials and must be protected. Run `bin/lablord auth passwd` locally to reset the password. Login hashing needs about 128 MiB of available memory. Five consecutive failures trigger a 30-second cooldown.
+
+Use the user menu to view the profile or log out. There is no idle or absolute timeout. Lock the workstation when unattended. Browser session cookies, logout, server restart, credential replacement and the 64-session limit determine when sign-in is needed. After an interrupted edit, use the sign-in link in a new tab, resume, review and explicitly save again. With JavaScript off, copy pending edits before leaving a form or restarting. No writes are automatically replayed.
+
+Keep the default loopback or private socket with an SSH tunnel. Sign-in does not encrypt HTTP. Do not expose this service directly on a LAN or the internet. A separate HTTPS deployment requires an explicit origin and proxy review. To roll back, stop the service, preserve the current store and credentials, restore the previous source and keep the older unauthenticated app isolated.
 
 ## Web UI
 
@@ -162,11 +196,20 @@ One process plus one data file. From a checkout:
 Install the Debian packages from Quickstart. In a container, keep the checkout and its app-relative `data/` on a persistent mount and run the web server in the foreground under the host's container supervisor. Initialize a new store once, then start the server:
 
 ```bash
-bin/lablord init
+bin/lablord init          # new shop only; skip for an existing database
+bin/lablord auth setup    # once, at an interactive terminal
 bin/lablord serve
 ```
 
 The default listener is `127.0.0.1:18743` (`DEFAULT_PORT` in `config.py`). Use `--data-dir` or `--port` only when intentionally overriding a default. Keep the listener on loopback: the app rejects non-loopback Host and Origin headers by design, and auth is not built in. To use it from another machine, tunnel the port over SSH (`ssh -L 18743:127.0.0.1:18743 user@host`) and open `http://127.0.0.1:18743`.
+
+### Hermes s6 container
+
+For the Hermes container layout with the checkout at `/opt/data/lablord`, run `sh deploy/s6/register` inside the container. It registers `lablord serve` in the unprivileged Hermes s6 tree. For autostart after container restart or recreation, install a host-owned copy of `deploy/s6/register` as an executable, read-only bind mount at `/etc/cont-init.d/03-lablord` in the host's container configuration. The hook runs after the Hermes service directory is prepared and drops privileges before registering the service. Do not mount a hook that the container's `hermes` user can edit. A runtime registration alone is not a boot configuration.
+
+The LabLord process owns the private browser socket at `/opt/data/lablord/.run/browser.sock`; no separate relay is needed. When upgrading from the two-service relay setup, replace the host-owned hook and recreate the container with a fresh supervisor tree. Do not start the old relay alongside the new listener. If Podman doesn't publish a port, forward to the socket through SSH: `ssh -N -L 127.0.0.1:18743:/HOST_DATA/lablord/.run/browser.sock USER@PODMAN_HOST`. Replace `/HOST_DATA` with the host's bind-mount source for `/opt/data`. On the Podman host, the SSH account must be able to access the owner-only socket. Open `http://127.0.0.1:18743` on the computer running the tunnel. This doesn't expose the web UI on a LAN interface.
+
+### systemd hosts
 
 For an initialized shop, install a systemd user service:
 
@@ -176,20 +219,22 @@ bin/lablord service stop
 bin/lablord service start
 ```
 
-For a system-wide service, use a checkout readable by the runtime user (for example `/opt/lablord`) and an existing non-root account (here `lablord`). Initialize a writable data directory as that user:
+Prefer the user service for a checkout that a non-root user can edit. For a system-wide service, the installer runs Python as root even though the generated service runs as a non-root account. Use a root-owned checkout readable by the runtime user (for example `/opt/lablord`), including the launcher, `config.py`, source, and any local `.deps` and symlink targets. No non-root user should be able to modify those files or replace them through an ancestor directory. Run the absolute trusted entrypoint with root's trusted `PATH` and environment; do not use a user-writable launcher, checkout, or dependencies with `sudo`. Keep the writable data directory separate and initialize it as the existing non-root runtime account (here `lablord`):
 
 ```bash
 sudo install -d -o lablord -g lablord -m 700 /srv/lablord
-sudo -u lablord bin/lablord --data-dir /srv/lablord init
-sudo bin/lablord --data-dir /srv/lablord service install --scope system --user lablord
-sudo bin/lablord service stop --scope system
+sudo -u lablord /opt/lablord/bin/lablord --data-dir /srv/lablord init
+sudo -- /usr/bin/python3 -I /opt/lablord/bin/lablord --data-dir /srv/lablord service install --scope system --user lablord
+sudo -- /usr/bin/python3 -I /opt/lablord/bin/lablord service stop --scope system
 ```
 
-`service install` writes and enables `lablord.service`, then starts or restarts it and waits for LabLord to bind its web listener. Reinstall an older LabLord-generated unit to adopt the readiness check. The unit records absolute paths. For a custom path or port, use `lablord --data-dir /path/to/data service install --port 9000`; `start` and `stop` use the installed settings. By default the unit goes under `~/.config/systemd/user/` (or `$XDG_CONFIG_HOME/systemd/user/`); system scope uses `/etc/systemd/system/`. A user service runs only while you are logged in; run `loginctl enable-linger $USER` once so it starts at boot and keeps running after logout.
+`service install` writes `lablord.service`, starts or restarts it, and waits for LabLord to verify that it can create files in the database directory and bind its web listener. It enables the service only after startup succeeds. On failure it tries to remove a new unit or restore the existing unit and its prior enablement and running state. If rollback is incomplete, check the reported error before retrying. Reinstall an older LabLord-generated unit to adopt the readiness check. The unit records absolute paths. For a custom path or port, use `lablord --data-dir /path/to/data service install --port 9000`; `start` and `stop` use the installed settings. By default the unit goes under `~/.config/systemd/user/` (or `$XDG_CONFIG_HOME/systemd/user/`); system scope uses `/etc/systemd/system/`. A user service runs only while you are logged in; run `loginctl enable-linger $USER` once so it starts at boot and keeps running after logout.
 
 Run `lablord service status --scope user --json` (or `--scope system`) to inspect the installed target, URL and runtime user when detectable. If the target is unknown, check your deployment rather than assuming it uses `data/`. The service does not change ordinary CLI defaults: pass `--data-dir` to CLI commands only if the installed service was configured with a different store. For the private system-wide store above, use `sudo -u lablord /opt/lablord/bin/lablord --data-dir /srv/lablord stats --json` from an authorized account. Do not loosen database permissions to give an agent access.
 
 The launcher and generated systemd unit use `/usr/bin/python3`. The CLI needs only the standard library. The web app uses system-installed Debian packages, or the packages unpacked into `.deps/debian` by `sh bin/setup-debian-deps`. Neither path uses a project venv or pip.
+
+Stop LabLord before the first dependency refresh that converts a real `.deps/debian` directory to a symlink. After that conversion a running process keeps using its old release; restart it to load the new one.
 
 ## Development
 

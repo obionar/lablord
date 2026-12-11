@@ -38,34 +38,46 @@ class Export(unittest.TestCase):
         export.export(self.con, str(out))
         self.assertIn("CREATE TABLE", out.read_text())
 
+    def add_photo_metadata(self):
+        with db.transaction(self.con):
+            self.con.execute("""INSERT INTO ticket_photos
+                (ticket_id, stage, caption, uploaded_at, storage_key, mime, size_bytes, sha256)
+                VALUES (1, 'intake', 'board', datetime('now'), ?, 'image/png', 123, ?)""",
+                ("a" * 32, "b" * 64))
+
+    def test_photo_metadata_without_files(self):
+        self.add_photo_metadata()
+        out = Path(self.tmp.name) / "photos.json"
+        export.export(self.con, out)
+        row = self.con.execute("SELECT * FROM ticket_photos").fetchone()
+        self.assertEqual(json.loads(out.read_text())["ticket_photos"], [dict(row)])
+
     def test_sql_restores(self):
+        self.add_photo_metadata()
         out = Path(self.tmp.name) / "x.sql"
         export.export(self.con, str(out))
-        restored = Path(self.tmp.name) / "restored"
-        restored.mkdir()
-        con = sqlite3.connect(restored / "lablord.db")
-        con.executescript(out.read_text())
-        con.close()
-        con = db.connect(restored)
-        self.addCleanup(con.close)
-        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
-        self.assertEqual(con.execute("SELECT COUNT(*) FROM customers").fetchone()[0], 4)
-        self.assertEqual(con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0], 6)
+        text = out.read_text()
+        transaction, _, _ = text.rpartition("COMMIT;")
+        self.assertIn(f"PRAGMA user_version={db.SCHEMA_VERSION};", transaction)
+        for enabled in (0, 1):
+            with self.subTest(foreign_keys=enabled):
+                con = sqlite3.connect(":memory:")
+                self.addCleanup(con.close)
+                con.execute(f"PRAGMA foreign_keys={enabled}")
+                con.executescript(text)
+                self.assertEqual(con.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+                self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
+                for table, order in export.TABLES:
+                    sql = f"SELECT * FROM {table} ORDER BY {order}"
+                    self.assertEqual(con.execute(sql).fetchall(), [tuple(row) for row in self.con.execute(sql)])
 
-    def test_failed_export_keeps_old_file(self):
+    def test_export_refuses_an_existing_output(self):
         out = Path(self.tmp.name) / "x.json"
         out.write_text("old")
-        original = export.os.replace
-
-        def fail(*args, **kwargs):
-            raise OSError("boom")
-
-        export.os.replace = fail
-        try:
-            with self.assertRaises(OSError):
-                export.export(self.con, str(out))
-        finally:
-            export.os.replace = original
+        with self.assertRaises(FileExistsError):
+            export.export(self.con, str(out))
         self.assertEqual(out.read_text(), "old")
         self.assertFalse(list(Path(self.tmp.name).glob(".x.json.*.tmp")))
 

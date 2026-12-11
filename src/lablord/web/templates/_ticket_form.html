@@ -4,6 +4,7 @@
 <div class="ms-panel__header"><h2 id="new-repair-title">New repair</h2></div>
 <div class="ms-panel__body">
 <form class="ms-form repair-intake" method="post" action="/tickets/new" hx-post="/tickets/new" hx-target="#ticket-form">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
 <div>
 <div class="ms-field"><label class="ms-label" for="customer">Existing customer</label>
 <div class="ms-field js-picker" hidden><label class="ms-label" for="customer-search">Search by name or phone</label><input id="customer-search" type="search" data-filter-select="customer" autocomplete="off"></div>
@@ -20,13 +21,14 @@
 {% if errors.customer %}<p class="ms-error">{{ errors.customer }}</p>{% endif %}
 </div>
 <div class="ms-fields">{% include "_ticket_device_fields.html" %}</div>
-<div class="ms-actions"><button class="ms-button ms-button--primary" type="submit">Create repair</button><a href="/tickets/">Cancel</a></div>
+<div class="ms-actions"><button class="ms-button ms-button--primary" type="submit">Create repair</button><button type="submit" class="ms-button" name="add_photos" value="1">Create &amp; add photos</button><a href="/tickets/">Cancel</a></div>
 </form>
 </div>
 </section>
 {% else %}
 <div class="repair-screen">
 <form class="ms-form repair-work" id="repair-work" method="post" action="/tickets/{{ ticket.id }}" hx-post="/tickets/{{ ticket.id }}" hx-target="#ticket-form" novalidate>
+<input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="back" value="{{ back }}">
 <button hidden type="submit" name="action" value="review"></button>
 {% include "_ticket_details.html" %}
@@ -41,11 +43,13 @@
 </section>
 </form>
 <noscript><p class="ms-help">Each action saves only its section. Other entries stay on this page until you save them or leave the repair.</p></noscript>
-<div class="ms-actions repair-footer"><a href="{{ back }}">← Back to repairs</a><button type="button" class="ms-button ms-button--quiet js-picker" hidden onclick="window.print()">Print summary</button></div>
+<div class="ms-actions repair-footer"><a href="{{ back }}">← Back to repairs</a></div>
 <details class="repair-disclosure"><summary>Delete repair…</summary>
-<form method="post" action="/tickets/{{ ticket.id }}/delete">
+<form id="delete-repair" method="post" action="/tickets/{{ ticket.id }}/delete">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="expected_closed" value="{{ 1 if ticket.closed else 0 }}">
-<p>Delete repair #{{ ticket.id }}? {% if ticket.closed %}Parts used stay consumed.{% else %}Parts used return to stock.{% endif %} This cannot be undone.</p>
+{% include "_delete_generation.html" %}
+<p>Delete repair #{{ ticket.id }}? {% if ticket.closed %}Parts used stay consumed.{% else %}Parts used return to stock.{% endif %} This also removes the photos listed in the Photos panel. This cannot be undone.</p>
 <button class="ms-button ms-button--danger" type="submit">Confirm delete</button></form></details>
 </div>
 {% include "_ticket_print.html" %}

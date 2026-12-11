@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Repair #{{ tid }} · Photo review — {{ shop_name }}{% endblock %}
+{% block content %}
+{% set root = '/tickets/' ~ tid ~ '/photos' %}
+<section class="ms-panel" id="photo-view">
+<div class="ms-panel__header"><h1>Repair #{{ tid }} · Photo review</h1><a class="ms-button" href="{{ root }}">Gallery</a></div>
+{% if selected|length == 1 %}
+<nav class="ms-subbar" aria-label="Photo navigation">
+{% if index %}<a class="ms-button" rel="prev" href="?photo={{ rows[index-1].id }}">← Previous</a>{% endif %}
+{{ index+1 }} of {{ rows|length }}
+{% if index+1 < rows|length %}<a class="ms-button" rel="next" href="?photo={{ rows[index+1].id }}">Next →</a>{% endif %}
+</nav>
+{% endif %}
+<p class="ms-subbar">Originals may contain GPS and device details. Review before sharing.</p>
+<div class="ms-panel__body photo-pair">
+{% for row in selected %}
+{% set base = root ~ '/' ~ row.id %}
+<article>
+<h2>#{{ row.id }} · {{ photos.STAGES[row.stage] }}</h2>
+<p>{{ row.caption }}</p>
+<div class="photo-zoom" tabindex="0"><a href="{{ base }}/original"><img src="{{ base }}/preview" alt="Zoom photo #{{ row.id }} to full resolution"></a></div>
+<div class="ms-actions"><a class="ms-button" href="{{ base }}/original" target="_blank" rel="noopener">Full resolution</a>
+<a href="{{ base }}/download" download>Download original</a></div>
+</article>
+{% endfor %}
+</div>
+</section>
+<script src="/static/photos.js" defer></script>
+{% endblock %}

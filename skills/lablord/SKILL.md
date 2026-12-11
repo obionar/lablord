@@ -48,7 +48,7 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 - Toggles (picked-up/paid/repaired) are only settable on a CLOSED ticket. Picked-up yes→no auto-reopens and resets repaired.
 - Prices AND ticket part lines lock while closed AND paid. Do not reopen a ticket to bypass the lock without explicit approval; reopening resets `repaired`, and changing the price clears `paid`. Read back those flags after a correction.
 - Prices are integer cents via `--parts`/`--repair` decimal strings (e.g. 12.34); negatives and more than two decimals are rejected.
-- A ticket requires a customer at creation. Deleting a customer keeps repairs anonymized by default; `--cascade` deletes them.
+- A ticket requires a customer at creation. Deleting a customer keeps repairs and their potentially identifying photos by default; `--cascade` deletes them.
 - Deleting an OPEN ticket returns its parts to stock; deleting a CLOSED ticket keeps them consumed.
 - A part used in any ticket cannot be deleted (the error names the ticket count); remove it from tickets first.
 - Deleting a category or location keeps its parts (uncategorized/unplaced). Names are unique case-insensitively.
@@ -56,17 +56,17 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 
 ## Safety
 
-- Before using `--yes`, confirm the exact record and destructive scope with the user. For customer cascade, use `customers show ID --json` to review the ticket IDs and get `cascade_snapshot`; pass it as `--expected-cascade` with `--cascade --yes`. If the scope has changed, get fresh confirmation. Keep customer contact details and exports out of responses unless requested.
-- Follow the deployment's backup policy. If the host owns backups, do not schedule backups or export customer data from the container unless asked. If an export is authorized, write it to a separate directory, never beside SQLite's managed files.
+- Before using `--yes`, confirm the exact record and destructive scope with the user. For customer cascade, use `customers show ID --json` to review the ticket IDs and get `cascade_snapshot`; pass it as `--expected-cascade` with `--cascade --yes`. For tickets with attachments, review `photo_count` and pass `photo_snapshot` from `tickets show ID --json` as `--expected-photos` with `--yes`. A customer with photos requires `--expected-cascade` even without `--cascade`. If the scope has changed, get fresh confirmation. Keep customer contact details and exports out of responses unless requested.
+- SQL/JSON exports omit photo bytes. Use `backup NEW_DIRECTORY` and `restore BACKUP --to NEW_DIRECTORY` for a complete database and photo copy. Follow the deployment's backup policy. If the host owns backups, do not schedule backups or export customer data from the container unless asked. If an export is authorized, write it to a separate directory, never beside SQLite's managed files.
 - Stop processes using the database before `init --force`; non-interactive replacement also needs `--yes`. Use `init --demo` only for demo/temporary stores.
-- `seed` refuses a non-empty database; `--force` destroys existing data and needs `--yes` non-interactively. It is the small smoke fixture, not the rich demo.
+- `seed` requires an explicit scratch `--data-dir` and refuses the configured shop database. It also refuses a non-empty database; `--force` destroys existing scratch data and needs `--yes` non-interactively. It is the small smoke fixture, not the rich demo.
 - `lablord demo` never overwrites an existing demo database. `serve` requires an initialized database.
 - `service install|start|stop` defaults to the user systemd manager; changing a system service requires root and must target an intentional non-root runtime user. `service status` is read-only.
 
 ## Verify installation or integration changes
 
 1. Verify the installed command with `command -v lablord` and verify discovery with `hermes skills list`. When maintaining the app, update the repo's `skills/lablord/SKILL.md` as well as the installed copy; confirm they match after syncing so a reinstall does not restore stale instructions.
-2. Initialize a new scratch store with `lablord --data-dir D init`. Start `lablord --data-dir D serve --port PORT` on an unused loopback port and wait for an HTTP response before testing intake. Never use live storage for this check.
+2. Initialize a new scratch store with `lablord --data-dir D init`. Provision a scratch-only operator with `lablord --data-dir D auth setup`. Sign in to verify web visibility. Start `lablord --data-dir D serve --port PORT` on an unused loopback port and wait for an HTTP response before testing intake. Never use live storage for this check.
 3. While the server is running, create a synthetic customer and ticket through the installed CLI. Read the ticket back by its JSON ID, then fetch `/tickets/ID` and check for the distinctive model and issue text. This proves both interfaces see the same write without a server restart. If validating the pickup queue too, close the test ticket and check its ID in `tickets list --awaiting-pickup --json`.
 4. Stop the test server and discard the scratch store. Report the cross-interface check separately from the automated suite; a successful CLI write alone does not verify web visibility.
 

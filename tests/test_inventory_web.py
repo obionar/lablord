@@ -2,6 +2,7 @@ import io
 import re
 import tempfile
 import unittest
+from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from lablord import core as repair_core
@@ -11,8 +12,23 @@ from lablord.web import app as web
 
 
 class Client:
-    def __init__(self, application):
+    def __init__(self, application, root=None):
         self.application = application
+        self.cookie = self.csrf = ""
+        if root:
+            from lablord import operator
+            if not (Path(root) / operator.FILENAME).exists():
+                operator.save(root, "desk", "synthetic test password")
+            self.login()
+
+    def login(self):
+        _, headers, body = self.get("/login")
+        self.cookie = headers["set-cookie"].split(";")[0]
+        token = re.search(r'name="_csrf" value="([^"]+)"', body)[1]
+        status, headers, _ = self.post("/login", {"username": "desk", "password": "synthetic test password", "_csrf": token})
+        assert status == 303, status
+        self.cookie = headers["set-cookie"].split(";")[0]
+        self.csrf = self.get("/session")[2]
 
     def request(self, method, path, data=None, headers=None, host="127.0.0.1:8001", raw_body=None):
         path, _, qs = path.partition("?")
@@ -35,6 +51,9 @@ class Client:
             "CONTENT_TYPE": "application/x-www-form-urlencoded",
             "HTTP_HOST": host,
         }
+        env["HTTP_COOKIE"] = self.cookie
+        if method == "POST" and self.csrf and path != "/login":
+            env["HTTP_X_CSRF_TOKEN"] = self.csrf
         for key, value in (headers or {}).items():
             env["HTTP_" + key.upper().replace("-", "_")] = value
         captured = {}
@@ -67,7 +86,7 @@ class Base(unittest.TestCase):
         self.con = db.connect(self.tmp.name)
         seed.seed(self.con)
         self.app = web.create_app(self.tmp.name)
-        self.client = Client(self.app)
+        self.client = Client(self.app, self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(self.con.close)
 
@@ -79,6 +98,9 @@ class Base(unittest.TestCase):
 
     def edit_snapshot(self, path):
         return dict(re.findall(r'name="(edit_snapshot)" value="([^"]*)"', self.get(path)[2]))
+
+    def delete_snapshot(self, path):
+        return dict(re.findall(r'name="(delete_snapshot|delete_generation)" value="([^"]*)"', self.get(path)[2]))
 
 
 class StaleEdits(Base):
@@ -164,6 +186,35 @@ class Guards(unittest.TestCase):
 
 
 class Pages(Base):
+    def test_rejected_inventory_forms_keep_notes(self):
+        for area, noun in (("parts", "part"), ("categories", "category"), ("locations", "location")):
+            with self.subTest(area=area):
+                _, _, body = self.post(f"/{area}/new", {"name": "", "notes": "\nDraft"},
+                                       headers={"HX-Request": "true"})
+                self.assertIn(f'hx-target="#{noun}-form"', body)
+                notes, = re.findall(r'<textarea[^>]* name="notes"[^>]*>(.*?)</textarea>', body, re.S)
+                self.assertEqual(notes.removeprefix("\n"), "\nDraft")
+
+    def test_inventory_navigation(self):
+        for area in ("parts", "categories", "locations"):
+            for suffix in ("", "new", "1"):
+                with self.subTest(area=area, suffix=suffix):
+                    status, _, body = self.get(f"/{area}/{suffix}")
+                    self.assertEqual(status, 200)
+                    navs = re.findall(r'<nav[^>]*>(.*?)</nav>', body, re.S)
+                    self.assertEqual(len(navs), 2)
+                    self.assertEqual(re.findall(r'href="(/[^"]+)"', navs[0]),
+                                     ["/customers/", "/tickets/", "/parts/"])
+                    self.assertIn('aria-current="page">Inventory</a>', navs[0])
+                    self.assertIn(f'aria-current="page">{area.capitalize()}</a>', navs[1])
+
+    def test_live_filters_share_a_latest_request_scope(self):
+        for path in ("/parts/", "/tickets/", "/customers/"):
+            with self.subTest(path=path):
+                _, _, body = self.get(path)
+                form, = re.findall(r'<form[^>]*role="search"[^>]*>', body)
+                self.assertIn('hx-sync="closest form:replace"', form)
+
     def test_home_lists_parts_and_search(self):
         status, _, body = self.get("/parts/")
         self.assertEqual(status, 200)
@@ -284,14 +335,19 @@ class Pages(Base):
         self.assertIn("Search is too long", body)
 
     def test_static_assets(self):
-        for path in ("/static/app.css", "/static/monosharp.css", "/static/htmx.min.js",
+        _, _, body = self.get("/")
+        self.assertEqual(re.findall(r'<link rel="stylesheet" href="([^"]+)"', body), ["/static/style.css"])
+        self.assertNotIn("<style>", body)
+        for path in ("/static/style.css", "/static/htmx.min.js",
                      "/static/favicon.svg", "/static/fonts/InterVariable.woff2"):
             status, _, _ = self.get(path)
             self.assertEqual(status, 200, path)
 
     def test_white_only(self):
         _, _, body = self.get("/")
-        self.assertIn("color-scheme: light", body)
+        _, _, css = self.get("/static/style.css")
+        self.assertIn("color-scheme: light;", css)
+        self.assertNotIn("prefers-color-scheme: dark", css)
         self.assertNotIn("prefers-color-scheme: dark", body)
         self.assertNotIn("theme", body.lower())
 
@@ -343,7 +399,7 @@ class PartActions(Base):
         self.assertIsNone(part["category_id"])
         self.assertEqual(part["location_name"], "Drawer A2")
 
-        status, headers, _ = self.post(f"/parts/{pid}/delete")
+        status, headers, _ = self.post(f"/parts/{pid}/delete", self.delete_snapshot(f"/parts/{pid}"))
         self.assertEqual(status, 303)
         self.assertEqual(headers["location"], "/parts/?notice=part-deleted")
         status, _, _ = self.get(f"/parts/{pid}")
@@ -351,7 +407,7 @@ class PartActions(Base):
 
     def test_delete_used_part_stays_on_part_page(self):
         pid = self.con.execute("SELECT component_id FROM ticket_parts LIMIT 1").fetchone()[0]
-        status, _, body = self.post(f"/parts/{pid}/delete")
+        status, _, body = self.post(f"/parts/{pid}/delete", self.delete_snapshot(f"/parts/{pid}"))
         self.assertEqual(status, 409)
         self.assertIn("Part is used in 1 ticket(s)", body)
         self.assertIn(f'action="/parts/{pid}/delete"', body)
@@ -402,6 +458,25 @@ class PartActions(Base):
         self.assertIn('id="part-1-inc"', body)
         self.assertEqual(core.get_component(self.con, 1)["quantity"], 244)
 
+    def test_detail_adjust_replaces_only_the_stock_panel_on_success_and_error(self):
+        path = "/parts/1"
+        self.assertIn('hx-target="#part-stock"', self.get(path)[2])
+        form = {**self.edit_snapshot(path), "name": "Draft resistor", "notes": "Draft notes"}
+        for delta, balance, message in (("3", 243, "Stock updated."), ("-244", 243, "Only 243 in stock")):
+            with self.subTest(delta=delta):
+                status, headers, body = self.post(path + "/adjust", {"delta": delta, "return_to": path},
+                                                  headers={"HX-Request": "true"})
+                self.assertEqual(status, 200)
+                self.assertNotIn("hx-redirect", headers)
+                self.assertIn('id="part-stock"', body)
+                self.assertIn(f'class="ms-qty">{balance}</span>', body)
+                self.assertIn(message, body)
+                self.assertNotIn('id="part-form"', body)
+        self.assertEqual(core.get_component(self.con, 1)["name"], "10 kΩ resistor")
+        self.assertEqual(core.get_component(self.con, 1)["quantity"], 243)
+        self.assertEqual(self.post(path, form)[0], 303)
+        self.assertEqual(core.get_component(self.con, 1)["notes"], "Draft notes")
+
     def test_huge_quantity_is_a_field_error(self):
         status, _, body = self.post("/parts/new", {"name": "Huge", "quantity": "9" * 30})
         self.assertEqual(status, 200)
@@ -451,6 +526,30 @@ class PartActions(Base):
 
 
 class CategoryLocationActions(Base):
+    def test_delete_rejects_replaced_links_even_when_count_is_unchanged(self):
+        for kind, field, unlink in (("categories", "category", "uncategorized"),
+                                    ("locations", "location", "unplaced")):
+            with self.subTest(kind=kind):
+                path = f"/{kind}/1"
+                form = self.delete_snapshot(path)
+                parts = core.list_components(self.con, **{field: 1})
+                replacement = core.create_component(self.con, "Replacement", **{field: 1})
+                core.update_component(self.con, parts[0]["id"], **{field: None})
+                status, _, body = self.post(path + "/delete", form)
+                self.assertEqual(status, 409)
+                self.assertIn("changed since confirmation", body)
+                self.assertIn(f"{len(parts)} part(s) will become {unlink}", body)
+                self.assertEqual(core.get_component(self.con, replacement)[field + "_id"], 1)
+                self.assertEqual(self.post(path + "/delete", form)[0], 409)
+                reviewed = dict(re.findall(r'name="(delete_snapshot|delete_generation)" value="([^"]*)"', body))
+                self.assertEqual(self.post(path + "/delete", reviewed)[0], 303)
+                self.assertIsNone(core.get_component(self.con, replacement)[field + "_id"])
+
+    def test_delete_without_snapshot_does_not_remove_empty_category(self):
+        cid = core.create_category(self.con, "Empty category")
+        self.assertEqual(self.post(f"/categories/{cid}/delete")[0], 409)
+        self.assertEqual(core.get_category(self.con, cid)["part_count"], 0)
+
     def test_category_crud(self):
         status, headers, _ = self.post("/categories/new", {"name": "Sensors", "notes": "modules"})
         self.assertEqual(status, 303)
@@ -465,7 +564,7 @@ class CategoryLocationActions(Base):
         self.assertEqual(status, 303)
         self.assertIn("category-saved", headers["location"])
 
-        status, headers, _ = self.post(f"/categories/{cid}/delete")
+        status, headers, _ = self.post(path + "/delete", self.delete_snapshot(path))
         self.assertEqual(status, 303)
         self.assertEqual(headers["location"], "/categories/?notice=category-deleted")
 
@@ -482,7 +581,7 @@ class CategoryLocationActions(Base):
         self.assertIn('hx-swap-oob="true"', body)
 
     def test_category_delete_unlinks_parts(self):
-        status, headers, _ = self.post("/categories/1/delete")
+        status, headers, _ = self.post("/categories/1/delete", self.delete_snapshot("/categories/1"))
         self.assertEqual(status, 303)
         self.assertEqual(core.get_component(self.con, 1)["category_id"], None)
         _, _, body = self.get("/categories/?notice=category-deleted")
@@ -496,7 +595,7 @@ class CategoryLocationActions(Base):
         self.assertIn("Location created.", body)
         path = f"/locations/{lid}"
         self.assertEqual(self.post(path, {**self.edit_snapshot(path), "name": "Shelf ZZ", "notes": ""})[0], 303)
-        self.assertEqual(self.post(f"/locations/{lid}/delete")[0], 303)
+        self.assertEqual(self.post(path + "/delete", self.delete_snapshot(path))[0], 303)
 
     def test_htmx_location_save_error(self):
         status, _, body = self.post("/locations/1", {**self.edit_snapshot("/locations/1"), "name": "drawer a2", "notes": ""},
@@ -506,7 +605,7 @@ class CategoryLocationActions(Base):
         self.assertIn('hx-swap-oob="true"', body)
 
     def test_location_delete_unlinks_parts(self):
-        self.post("/locations/1/delete")
+        self.post("/locations/1/delete", self.delete_snapshot("/locations/1"))
         self.assertIsNone(core.get_component(self.con, 1)["location_id"])
         _, _, body = self.get("/locations/?notice=location-deleted")
         self.assertIn("now unplaced", body)

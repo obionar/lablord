@@ -10,8 +10,11 @@
 <section class="ms-section">
 <details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete customer…</summary>
 <form method="post" action="/customers/{{ customer.id }}/delete" hx-post="/customers/{{ customer.id }}/delete" hx-target="#customer-repair-management" hx-swap="outerHTML">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_delete_generation.html" %}
 <input type="hidden" name="cascade_snapshot" value="{{ cascade_snapshot }}">
-<p>Delete <strong>{{ customer.name }}</strong>? Deleting keeps repairs anonymized by default.</p>
+<p>Delete <strong>{{ customer.name }}</strong>? By default, repairs are kept without the customer link.</p>
+{% if photo_count %}<p role="alert">Review {{ photo_count }} photo(s) before deleting. Images and captions may still identify the customer. Deleting their repairs also removes the photos.</p>{% endif %}
 <div class="ms-check"><label><input type="checkbox" name="cascade" value="1"> Also delete their repairs ({{ cascade_count }}, {% if truncated %}including repairs not shown{% else %}all shown above{% endif %})</label></div>
 <button class="ms-button ms-button--danger" type="submit">Confirm delete</button>
 </form></details>

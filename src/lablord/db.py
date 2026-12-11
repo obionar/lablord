@@ -2,11 +2,12 @@ import os
 import sqlite3
 import tempfile
 import unicodedata
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import wraps
 from pathlib import Path
+from uuid import uuid4
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 FILENAME = "lablord.db"
 
 _TICKET_TABLE = """
@@ -90,6 +91,22 @@ CREATE INDEX idx_ticket_parts_component ON ticket_parts(component_id);
 SCHEMA = f"""
 {_REPAIR_TABLES}
 {_INVENTORY_TABLES}
+PRAGMA user_version=4;
+"""
+
+MIGRATE_4_TO_5 = f"""
+CREATE TABLE IF NOT EXISTS ticket_photos (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  stage       TEXT NOT NULL CHECK (stage IN ('intake','during','final','other')),
+  caption     TEXT NOT NULL DEFAULT '',
+  uploaded_at TEXT NOT NULL DEFAULT (datetime('now')),
+  storage_key TEXT NOT NULL UNIQUE,
+  mime        TEXT NOT NULL,
+  size_bytes  INTEGER NOT NULL CHECK (size_bytes > 0),
+  sha256      TEXT NOT NULL,
+  UNIQUE (ticket_id, stage, sha256)
+);
 PRAGMA user_version={SCHEMA_VERSION};
 """
 
@@ -169,7 +186,6 @@ def _migrate_ids(con):
         con.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
         for index in indexes:
             con.execute(index)
-    con.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
 
 
 def connect(data_dir, *, create=True):
@@ -199,12 +215,12 @@ def connect(data_dir, *, create=True):
                 _run_script(con, MIGRATE_2_TO_3)
             elif version == 2:
                 _run_script(con, MIGRATE_2_TO_3)
-            elif version == 3:
-                pass
-            elif version != SCHEMA_VERSION:
+            elif version not in (3, 4, SCHEMA_VERSION):
                 raise RuntimeError(f"unsupported schema version {version}")
             if version in (1, 2, 3):
                 _migrate_ids(con)
+            if version < 5:
+                _run_script(con, MIGRATE_4_TO_5)
                 if con.execute("PRAGMA foreign_key_check").fetchone():
                     raise RuntimeError("foreign key check failed after migration")
             con.commit()
@@ -214,6 +230,13 @@ def connect(data_dir, *, create=True):
         con.close()  # rolls back any open migration transaction
         raise
     return con
+
+
+def store_generation(con):
+    # Existing stores need no migration or metadata write on open.
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='store_identity'").fetchone():
+        return con.execute("SELECT generation FROM store_identity").fetchone()[0]
+    return None
 
 
 def initialize(data_dir, populate=None, overwrite=False):
@@ -228,6 +251,7 @@ def initialize(data_dir, populate=None, overwrite=False):
     with tempfile.TemporaryDirectory(dir=data_dir, prefix=".lablord-init-") as tmp:
         con = connect(tmp)
         try:
+            con.execute(f"CREATE VIEW store_identity AS SELECT '{uuid4().hex}' AS generation")
             if populate is not None:
                 populate(con)
             if con.execute("PRAGMA foreign_key_check").fetchone():
@@ -239,7 +263,16 @@ def initialize(data_dir, populate=None, overwrite=False):
             if any(target.with_name(target.name + suffix).exists()
                    for suffix in ("-journal", "-wal", "-shm")):
                 raise RuntimeError(f"SQLite sidecar files exist for {target}; stop the app before replacing it")
-            os.replace(staged, target)
+            if target.exists():
+                # Inspect without migrating the database being replaced.
+                with closing(sqlite3.connect(target.resolve().as_uri() + "?mode=rw", uri=True)) as old:
+                    old.execute("BEGIN IMMEDIATE")
+                    if (old.execute("SELECT 1 FROM sqlite_master WHERE name='ticket_photos'").fetchone()
+                            and old.execute("SELECT 1 FROM ticket_photos LIMIT 1").fetchone()):
+                        raise RuntimeError("Cannot reset a database with repair photos. Use a fresh directory.")
+                    os.replace(staged, target)
+            else:
+                os.link(staged, target)
         else:
             try:
                 os.link(staged, target)

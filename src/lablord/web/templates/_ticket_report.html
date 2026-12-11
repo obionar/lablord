@@ -1,7 +1,8 @@
 {% from "_repair_feedback.html" import feedback with context %}
 <div id="repair-report" class="ms-stack">
 <input type="hidden" name="report_snapshot" value="{{ snapshots.report }}">
-<div class="ms-field"><label class="ms-label" for="repair_report">Repair report</label><textarea id="repair_report" name="repair_report" rows="4" class="ms-autofit">{{ data.repair_report or '' }}</textarea></div>
+<div class="ms-field"><label class="ms-label" for="repair_report">Repair report</label><textarea id="repair_report" name="repair_report" rows="4" class="ms-autofit">
+{{ data.repair_report or '' }}</textarea></div>
 <button id="save-repair-report" class="ms-button" type="submit" name="action" value="report">Save report</button>
 {{ feedback("report") }}
 </div>

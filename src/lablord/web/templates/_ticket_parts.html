@@ -25,6 +25,9 @@
 <div class="ms-field"><label class="ms-label" for="part_id">Part</label>
 <select id="part_id" name="part_id">
 <option value="">Choose a part…</option>
+{% if selected_part and selected_part not in parts_catalog|map(attribute="id")|map("string") %}
+<option value="{{ selected_part }}" selected>Part #{{ selected_part }} is unavailable</option>
+{% endif %}
 {% for cat, rows in parts_catalog|groupby("category_name") %}
 <optgroup label="{{ cat }}">
 {% for p in rows %}<option value="{{ p.id }}" {% if selected_part == p.id|string %}selected{% endif %}>{{ [p.name, p.value, p.package, p.location_name]|select|join(' · ') }} ({{ p.quantity }} in stock)</option>{% endfor %}

@@ -204,7 +204,7 @@ class Cli(Base):
 class Web(Base):
     def setUp(self):
         super().setUp()
-        self.client = Client(web.create_app(self.tmp.name))
+        self.client = Client(web.create_app(self.tmp.name), self.tmp.name)
 
     def test_parts_window_renders(self):
         status, _, body = self.client.get("/tickets/1")

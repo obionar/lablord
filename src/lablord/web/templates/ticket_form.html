@@ -13,4 +13,5 @@
 <script src="/static/ticket-update.js" defer></script>
 {% endif %}
 <div id="ticket-form" {% if ticket %}class="repair-ticket"{% endif %}>{% include "_ticket_form.html" %}</div>
+{% if ticket %}{% include "_photos.html" %}{% endif %}
 {% endblock %}

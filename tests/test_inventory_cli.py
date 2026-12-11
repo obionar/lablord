@@ -17,12 +17,14 @@ class Cli(unittest.TestCase):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = cli.main(["--data-dir", self.tmp.name, *argv], default_data_dir=self.tmp.name)
+            code = cli.main(["--data-dir", self.tmp.name, *argv], default_data_dir=Path(self.tmp.name) / "shop")
         return code, out.getvalue(), err.getvalue()
 
     def test_seed_and_list_json(self):
         self.assertEqual(self.run_cli("seed")[0], 0)
-        code, out, _ = self.run_cli("parts", "list", "--json")
+        with mock.patch.object(cli, "_parts_table") as table:
+            code, out, _ = self.run_cli("parts", "list", "--json")
+            table.assert_not_called()
         self.assertEqual(code, 0)
         rows = json.loads(out)
         self.assertEqual(len(rows), 28)
@@ -114,6 +116,25 @@ class Cli(unittest.TestCase):
         code, out, _ = self.run_cli("categories", "delete", "1", "--yes")
         self.assertEqual(code, 0)
         self.assertIn("5 part(s) will become uncategorized", out)
+
+    def test_interactive_named_delete_rejects_changed_link_set(self):
+        self.run_cli("seed")
+        with db.connect(self.tmp.name) as other:
+            for kind, field, count, unlink in (("categories", "category", 5, "uncategorized"),
+                                              ("locations", "location", 3, "unplaced")):
+                with self.subTest(kind=kind):
+                    def confirm(prompt):
+                        self.assertIn(f"{field} 1", prompt)
+                        inventory.update_component(other, 1, **{field: None})
+                        inventory.create_component(other, "Replacement", **{field: 1})
+                        return "yes"
+
+                    with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", confirm):
+                        code, out, err = self.run_cli(kind, "delete", "1")
+                    self.assertIn(f"{count} part(s) will become {unlink}", out)
+                    self.assertEqual(code, 1)
+                    self.assertIn("changed since confirmation", err)
+                    self.assertEqual(len(inventory.list_components(other, **{field: 1})), count)
 
     def test_duplicate_category_error(self):
         self.run_cli("seed")

@@ -6,7 +6,7 @@
 <section class="ms-panel">
 <div class="ms-panel__header"><h2>Filter tickets</h2></div>
 <div class="ms-panel__body">
-<form method="get" action="/tickets/" role="search" class="ticket-filters">
+<form method="get" action="/tickets/" role="search" class="ticket-filters" hx-sync="closest form:replace">
 {% if customer %}<input type="hidden" name="customer" value="{{ customer }}">{% endif %}
 <div class="ms-field ticket-search"><label class="ms-sr-only" for="q">Search tickets</label><input id="q" name="q" type="search" placeholder="Ticket #, customer, device, serial" value="{{ q }}" hx-get="/tickets/" hx-push-url="true" hx-trigger="input changed delay:150ms, search" hx-target="#tickets-results" hx-select="#tickets-results > *" hx-swap="innerHTML" hx-select-oob="#tickets-status" hx-include="closest form"></div>
 <div class="ms-field"><label class="ms-sr-only" for="status">Status</label><select id="status" name="status" hx-get="/tickets/" hx-push-url="true" hx-trigger="change" hx-target="#tickets-results" hx-select="#tickets-results > *" hx-swap="innerHTML" hx-select-oob="#tickets-status" hx-include="closest form"><option value="">Any status</option><option value="open" {% if status == "open" %}selected{% endif %}>Open</option><option value="closed" {% if status == "closed" %}selected{% endif %}>Closed</option></select></div>

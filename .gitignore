@@ -1,6 +1,9 @@
+.operator
 data/
 demo/
 .venv/
 .deps/
+.run/
+docs/notes/
 __pycache__/
 *.pyc

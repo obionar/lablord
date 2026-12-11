@@ -1,11 +1,13 @@
 <form class="ms-form" method="post" action="{% if customer %}/customers/{{ customer.id }}{% else %}/customers/new{% endif %}" hx-post="{% if customer %}/customers/{{ customer.id }}{% else %}/customers/new{% endif %}" hx-target="#customer-form">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
 {% if customer %}<input type="hidden" name="edit_snapshot" value="{{ edit_snapshot }}">{% endif %}
 <div class="ms-fields">
 <div class="ms-field"><label class="ms-label" for="name">Name</label><input id="name" name="name" value="{{ data.name or '' }}" required>{% if errors.name %}<span class="ms-error">{{ errors.name }}</span>{% endif %}</div>
 <div class="ms-field"><label class="ms-label" for="phone">Phone</label><input id="phone" name="phone" value="{{ data.phone or '' }}"></div>
 <div class="ms-field"><label class="ms-label" for="mail">Mail</label><input id="mail" name="mail" type="email" value="{{ data.mail or '' }}"></div>
 <div class="ms-field"><label class="ms-label" for="location">Location</label><input id="location" name="location" value="{{ data.location or '' }}"></div>
-<div class="ms-field ms-field--full"><label class="ms-label" for="notes">Notes</label><textarea id="notes" name="notes">{{ data.notes or '' }}</textarea></div>
+<div class="ms-field ms-field--full"><label class="ms-label" for="notes">Notes</label><textarea id="notes" name="notes">
+{{ data.notes or '' }}</textarea></div>
 </div>
 <div class="ms-actions"><button class="ms-button ms-button--primary" type="submit">Save</button></div>
 </form>

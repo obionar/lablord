@@ -1,5 +1,6 @@
 # Inventory writes use db.atomic; _move_stock joins its caller's transaction.
 import sqlite3
+from hashlib import sha256
 from urllib.parse import urlparse
 
 from . import db
@@ -274,12 +275,12 @@ def _move_stock(con, cid, delta):
         if delta < 0:
             raise ValidationError(f"Only {row['quantity']} in stock; cannot remove {-delta}.", "delta")
         raise ValidationError(f"Quantity cannot exceed {MAX_QUANTITY}.", "delta")
-    return con.execute("SELECT quantity FROM components WHERE id=?", (cid,)).fetchone()["quantity"]
 
 
 @db.atomic
 def adjust_quantity(con, cid, delta):
-    return _move_stock(con, cid, delta)
+    _move_stock(con, cid, delta)
+    return con.execute("SELECT quantity FROM components WHERE id=?", (cid,)).fetchone()["quantity"]
 
 
 @db.atomic
@@ -361,15 +362,26 @@ def _list_named(con, table, column):
     ).fetchall()
 
 
+def _named_delete_scope(con, table, label, column, rid):
+    with db.transaction(con, immediate=False):
+        row = _get_named(con, table, label, column, rid)
+        ids = tuple(p[0] for p in con.execute(
+            f"SELECT id FROM components WHERE {column}=? ORDER BY id", (rid,)))
+    return row, sha256(repr((table, rid, row["name"], ids)).encode()).hexdigest()
+
+
 @db.atomic
-def _delete_named(con, table, label, column, rid):
-    if not _valid_id(rid):
-        raise NotFound(f"{label.lower()} {rid}")
-    count = con.execute(f"SELECT COUNT(*) FROM components WHERE {column}=?", (rid,)).fetchone()[0]
-    cur = con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))
-    if cur.rowcount == 0:
-        raise NotFound(f"{label.lower()} {rid}")
-    return count
+def _delete_named(con, table, label, column, rid, expected):
+    if expected is None:
+        row = _get_named(con, table, label, column, rid)
+    else:
+        row, snapshot = _named_delete_scope(con, table, label, column, rid)
+        if expected != snapshot:
+            noun = label.lower()
+            raise ValidationError(f"The {noun} or its linked parts changed since confirmation. "
+                                  f"Review the current {noun} before deleting.")
+    con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))
+    return row["part_count"]
 
 
 def create_category(con, name, notes=None):
@@ -388,8 +400,12 @@ def list_categories(con):
     return _list_named(con, "categories", "category_id")
 
 
-def delete_category(con, cid):
-    return _delete_named(con, "categories", "Category", "category_id", cid)
+def category_delete_scope(con, cid):
+    return _named_delete_scope(con, "categories", "Category", "category_id", cid)
+
+
+def delete_category(con, cid, *, expected=None):
+    return _delete_named(con, "categories", "Category", "category_id", cid, expected)
 
 
 def create_location(con, name, notes=None):
@@ -408,5 +424,9 @@ def list_locations(con):
     return _list_named(con, "locations", "location_id")
 
 
-def delete_location(con, lid):
-    return _delete_named(con, "locations", "Location", "location_id", lid)
+def location_delete_scope(con, lid):
+    return _named_delete_scope(con, "locations", "Location", "location_id", lid)
+
+
+def delete_location(con, lid, *, expected=None):
+    return _delete_named(con, "locations", "Location", "location_id", lid, expected)

@@ -6,133 +6,45 @@
 <meta name="htmx-config" content='{"historyCacheSize":0}'>
 <title>{% block title %}{{ shop_name }}{% endblock %}</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/static/monosharp.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
 <script src="/static/htmx.min.js" defer></script>
-<style>
-:root { color-scheme: light; }
-</style>
-<script>
-try { localStorage.removeItem("htmx-history-cache"); } catch (_) {}
-document.addEventListener("htmx:afterSwap", function () {
-  var repairForm = document.getElementById("repair-work");
-  if (repairForm) repairForm.inert = false;
-  if (!window.__active) return;
-  var el = document.getElementById(window.__active);
-  if (el) el.focus();
-  window.__active = null;
-});
-document.addEventListener("htmx:beforeRequest", function (e) {
-  window.__active = document.activeElement && document.activeElement.id;
-  var f = e.detail.elt.closest && e.detail.elt.closest("form");
-  if (!f) return;
-  f.setAttribute("aria-busy", "true");
-  f.querySelectorAll("button[type=submit]").forEach(function (b) { b.disabled = true; });
-});
-document.addEventListener("htmx:afterRequest", function (e) {
-  var f = e.detail.elt.closest && e.detail.elt.closest("form");
-  if (!f) return;
-  f.removeAttribute("aria-busy");
-  if (f.id === "repair-work") f.inert = false;
-  f.querySelectorAll("button[type=submit]").forEach(function (b) { b.disabled = false; });
-});
-document.addEventListener("htmx:beforeSend", function (e) {
-  if (e.detail.elt.id === "repair-work") e.detail.elt.inert = true;
-});
-document.addEventListener("keydown", function (e) {
-  if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-  var t = e.target;
-  if (t && (t.matches("input, textarea, select") || t.isContentEditable)) return;
-  var q = document.getElementById("q");
-  if (q) { e.preventDefault(); q.focus(); }
-});
-document.addEventListener("input", function (e) {
-  if (e.target.matches("textarea.ms-autofit")) { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; }
-  if (e.target.dataset.filterSelect) {
-    var picker = document.getElementById(e.target.dataset.filterSelect);
-    var fold = function (text) { return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase(); };
-    var terms = fold(e.target.value.trim()).split(/\s+/);
-    for (var option of picker.options) {
-      var label = fold(option.textContent);
-      option.hidden = !!option.value && !option.selected && !terms.every(function (term) {
-        return label.includes(term) || (/^[\d-]+$/.test(term) &&
-          label.replace(/\D/g, "").includes(term.replace(/\D/g, "")));
-      });
-    }
-    for (var group of picker.querySelectorAll("optgroup")) {
-      group.hidden = Array.from(group.children).every(function (option) { return option.hidden; });
-    }
-  }
-  if (e.target.id !== "parts" && e.target.id !== "repair") return;
-  showPricePreview();
-});
-function showPricePreview() {
-  var p = document.getElementById("parts"), r = document.getElementById("repair"), t = document.getElementById("total");
-  if (!p || !r || !t) return;
-  function cents(input) {
-    var v = input.trim();
-    if (!/^(?:\d{1,17}(?:\.\d{0,2})?|\.\d{1,2})$/.test(v)) return null;
-    var pair = v.split(".");
-    var n = BigInt(pair[0] || 0) * 100n + BigInt((pair[1] || "").padEnd(2, "0"));
-    return n <= 9223372036854775807n ? n : null;
-  }
-  var a = cents(p.value), b = cents(r.value);
-  t.parentElement.hidden = a === null || b === null;
-  if (!t.parentElement.hidden) {
-    var sum = a + b;
-    t.value = String(sum / 100n) + "." + String(sum % 100n).padStart(2, "0");
-  }
-}
-function prepareRepairUI() {
-  document.querySelectorAll("textarea.ms-autofit").forEach(function (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; });
-  document.querySelectorAll(".js-picker[hidden]").forEach(function (el) { el.hidden = false; });
-  document.querySelectorAll("time[data-local-time]").forEach(function (time) {
-    var date = new Date(time.dateTime);
-    if (!isNaN(date)) time.textContent = date.toLocaleString(undefined, {dateStyle:"medium", timeStyle:"short"});
-  });
-  showPricePreview();
-}
-document.addEventListener("DOMContentLoaded", prepareRepairUI);
-document.addEventListener("htmx:afterSwap", prepareRepairUI);
-</script>
 </head>
 <body>
-<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
-<symbol id="icon-home" viewBox="0 0 24 24"><path d="M3 11 12 3l9 8M5 10v10h14V10M9 20v-6h6v6"/></symbol>
-<symbol id="icon-form" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9h16M8 13h8M8 16h5"/></symbol>
-<symbol id="icon-table" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 9h18M9 4v16M15 4v16"/></symbol>
-<symbol id="icon-category" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11zM7 7h.01"/></symbol>
-<symbol id="icon-location" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9h16M9 9v11"/></symbol>
-<symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
-<symbol id="icon-close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
-</svg>
 <a class="ms-skip" href="#main">Skip to content</a>
+{% set inventory = ('parts', 'categories', 'locations') %}
 <header class="ms-header">
 <div class="ms-wrap ms-header__inner">
-<a class="ms-brand" href="/"><span class="ms-brand__mark" aria-hidden="true">L</span><span>{{ shop_name }}</span></a>
-<nav class="ms-nav ms-nav--desktop" aria-label="Primary">
-<a href="/" {% if active == "dashboard" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-home"/></svg>Dashboard</a>
-<a href="/customers/" {% if active == "customers" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-form"/></svg>Customers</a>
-<a href="/tickets/" {% if active == "tickets" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-table"/></svg>Tickets</a>
-<a href="/parts/" {% if active == "parts" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-table"/></svg>Parts</a>
-<a href="/categories/" {% if active == "categories" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-category"/></svg>Categories</a>
-<a href="/locations/" {% if active == "locations" %}aria-current="page"{% endif %}><svg class="ms-icon" aria-hidden="true"><use href="#icon-location"/></svg>Locations</a>
+<a class="ms-brand" href="/" title="Dashboard"{% if active == 'dashboard' %} aria-current="page"{% endif %}><span class="ms-brand__mark" aria-hidden="true">L</span><span>{{ shop_name }}</span></a>
+<nav class="ms-nav" aria-label="Primary">
+<a href="/customers/"{% if active == 'customers' %} aria-current="page"{% endif %}>Customers</a>
+<a href="/tickets/"{% if active == 'tickets' %} aria-current="page"{% endif %}>Repairs</a>
+<a href="/parts/"{% if active in inventory %} aria-current="page"{% endif %}>Inventory</a>
 </nav>
-<details class="ms-nav-shell">
-<summary class="ms-button ms-button--small ms-nav-toggle"><svg class="ms-icon ms-menu-icon" aria-hidden="true"><use href="#icon-menu"/></svg><svg class="ms-icon ms-close-icon" aria-hidden="true"><use href="#icon-close"/></svg><span class="ms-menu-open-label">Menu</span><span class="ms-menu-close-label">Close</span></summary>
-<nav class="ms-nav ms-nav--mobile" aria-label="Mobile primary">
-<span class="ms-mobile-menu__title">{{ shop_name }}</span>
-<a href="/" {% if active == "dashboard" %}aria-current="page"{% endif %}>Dashboard</a>
-<a href="/customers/" {% if active == "customers" %}aria-current="page"{% endif %}>Customers</a>
-<a href="/tickets/" {% if active == "tickets" %}aria-current="page"{% endif %}>Tickets</a>
-<a href="/parts/" {% if active == "parts" %}aria-current="page"{% endif %}>Parts</a>
-<a href="/categories/" {% if active == "categories" %}aria-current="page"{% endif %}>Categories</a>
-<a href="/locations/" {% if active == "locations" %}aria-current="page"{% endif %}>Locations</a>
-</nav>
+<button class="header-icon" type="button" disabled aria-label="Settings (unavailable)" title="Settings (unavailable)">
+<svg class="ms-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M10 2h4l.5 3 2 .9 2.5-1.6 2 3.5-2.4 2v4.4l2.4 2-2 3.5-2.5-1.6-2 .9-.5 3h-4l-.5-3-2-.9L5 19.7l-2-3.5 2.4-2V9.8L3 7.8l2-3.5 2.5 1.6 2-.9Z"/></svg>
+</button>
+<details id="account">
+<summary class="header-icon" aria-label="User menu" title="User menu"><svg class="ms-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 7 0 0 1 16 0v2Z"/></svg></summary>
+<form method="post" action="/logout">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<a href="/profile">View Profile</a>
+<button type="submit">Log out</button>
+</form>
 </details>
 </div>
+{% if active in inventory %}
+<nav class="ms-nav ms-wrap inventory-nav" aria-label="Inventory">
+{% for area in inventory %}<a href="/{{ area }}/"{% if active == area %} aria-current="page"{% endif %}>{{ area|capitalize }}</a>{% endfor %}
+</nav>
+{% endif %}
 </header>
 <main id="main" class="ms-main" tabindex="-1">
+<div id="session-warning" class="ms-wrap" hidden role="alert">
+Session ended or form expired. Your changes were not saved.
+<a href="/login" target="_blank" rel="noopener">Sign in in a new tab</a>, then
+<button type="button" class="ms-button" id="resume-session">Resume editing</button> and review before saving.
+</div>
 <div id="notice" class="ms-wrap{% if notice_section %} ms-sr-only{% endif %}" role="status" aria-live="polite">{% if notice %}{% include "_notice.html" %}{% endif %}</div>
 <div class="ms-wrap">
 {% block content %}{% endblock %}

@@ -16,7 +16,7 @@ class Cli(unittest.TestCase):
     def run_cli(self, *argv):
         buf = io.StringIO()
         with redirect_stdout(buf):
-            code = cli.main(["--data-dir", self.tmp.name, *argv], default_data_dir=self.tmp.name)
+            code = cli.main(["--data-dir", self.tmp.name, *argv], default_data_dir=Path(self.tmp.name) / "shop")
         return code, buf.getvalue()
 
     def test_missing_store_is_not_created_by_stats(self):

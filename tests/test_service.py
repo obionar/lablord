@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import socket
@@ -5,10 +6,11 @@ import subprocess
 import tempfile
 import unittest
 import uuid
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-from lablord import db, service
+from lablord import cli, db, service
 
 
 class Service(unittest.TestCase):
@@ -70,19 +72,117 @@ class Service(unittest.TestCase):
         with self.assertRaisesRegex(service.ServiceError, "run lablord init first"):
             service.install(self.tmp.name)
 
+    def test_serve_refuses_unwritable_database_directory_before_listening(self):
+        db.connect(self.tmp.name).close()
+        errors = io.StringIO()
+        with mock.patch.object(tempfile, "NamedTemporaryFile", side_effect=PermissionError("denied")), \
+             mock.patch("lablord.web.app.run", return_value=0) as run, \
+             mock.patch.object(service, "notify_ready") as notify, redirect_stderr(errors):
+            self.assertEqual(cli.main(["--data-dir", self.tmp.name, "serve"]), 1)
+        self.assertIn(f"database directory is not writable: {self.tmp.name}", errors.getvalue())
+        run.assert_not_called()
+        notify.assert_not_called()
+
+    def _install_with_failed_manager(self, phase, previous, enabled=False, active=False):
+        root = Path(self.tmp.name)
+        db.connect(root).close()
+        unit = root / service.UNIT_NAME
+        if previous is not None:
+            unit.write_bytes(previous)
+        started = active
+        failure = False
+
+        def systemctl(scope, action, *args):
+            nonlocal enabled, started, failure
+            if action == "show":
+                return (f"LoadState={'loaded' if previous is not None else 'not-found'}\n"
+                        f"FragmentPath={unit if previous is not None else ''}\n"
+                        f"UnitFileState={enabled if isinstance(enabled, str) else 'enabled' if enabled else 'disabled'}\n"
+                        f"ActiveState={'active' if started else 'inactive'}\n")
+            if action == "enable":
+                enabled = "enabled-runtime" if "--runtime" in args else True
+            elif action == "disable":
+                enabled = False
+            elif action == "restart":
+                started = True
+            elif action == "stop":
+                started = False
+            if action == phase and not failure:
+                failure = True
+                raise service.ServiceError(f"{phase} failed")
+
+        with mock.patch.object(service, "_unit_path", return_value=unit), \
+             mock.patch.object(service, "_systemctl", side_effect=systemctl) as manager:
+            with self.assertRaisesRegex(service.ServiceError, f"{phase} failed"):
+                service.install(root)
+        return unit, enabled, started, [call.args[1] for call in manager.call_args_list]
+
+    def test_failed_new_install_removes_unit_and_partial_enablement(self):
+        for phase in ("daemon-reload", "enable", "restart"):
+            with self.subTest(phase=phase):
+                unit, enabled, active, actions = self._install_with_failed_manager(phase, None)
+                self.assertFalse(unit.exists())
+                self.assertFalse(enabled)
+                self.assertFalse(active)
+                self.assertEqual(actions[-1], "daemon-reload")
+                if phase == "restart":
+                    self.assertNotIn("enable", actions)
+
+    def test_failed_reinstall_restores_enabled_running_unit(self):
+        previous = b"old install\r\n"
+        unit, enabled, active, actions = self._install_with_failed_manager(
+            "restart", previous, enabled=True, active=True)
+        self.assertEqual(unit.read_bytes(), previous)
+        self.assertTrue(enabled)
+        self.assertTrue(active)
+        self.assertEqual(actions.count("restart"), 2)
+        self.assertNotIn("disable", actions)
+
+    def test_failed_reinstall_restores_disabled_stopped_unit(self):
+        previous = b"previous unit\n"
+        unit, enabled, active, actions = self._install_with_failed_manager("restart", previous)
+        self.assertEqual(unit.read_bytes(), previous)
+        self.assertFalse(enabled)
+        self.assertFalse(active)
+        self.assertEqual(actions.count("restart"), 1)
+
+    def test_partial_enable_failure_restores_runtime_enablement(self):
+        unit, enabled, active, actions = self._install_with_failed_manager(
+            "enable", b"old install\n", enabled="enabled-runtime", active=True)
+        self.assertEqual(unit.read_bytes(), b"old install\n")
+        self.assertEqual(enabled, "enabled-runtime")
+        self.assertTrue(active)
+        self.assertEqual(actions.count("enable"), 2)
+
+    def test_install_refuses_to_replace_unit_shadowed_by_another_fragment(self):
+        root = Path(self.tmp.name)
+        db.connect(root).close()
+        unit = root / service.UNIT_NAME
+        unit.write_bytes(b"old unit")
+        with mock.patch.object(service, "_unit_path", return_value=unit), \
+             mock.patch.object(service, "_systemctl", return_value="LoadState=loaded\nActiveState=active\n"
+                               "UnitFileState=enabled\nFragmentPath=/run/lablord.service\n") as manager:
+            with self.assertRaisesRegex(service.ServiceError, "cannot safely replace"):
+                service.install(root)
+        self.assertEqual(unit.read_bytes(), b"old unit")
+        self.assertEqual(manager.call_count, 1)
+
     def test_user_install_writes_enables_and_starts(self):
         db.connect(self.tmp.name).close()
         config_home = Path(self.tmp.name) / "config"
         with mock.patch.dict("os.environ", {"XDG_CONFIG_HOME": str(config_home)}), \
-                mock.patch.object(service, "_systemctl") as systemctl:
+                mock.patch.object(service, "_systemctl", return_value="LoadState=not-found\n"
+                                  "ActiveState=inactive\n") as systemctl:
             path = service.install(self.tmp.name, port=8123)
         self.assertEqual(path, config_home / "systemd" / "user" / "lablord.service")
         self.assertTrue(path.is_file())
         self.assertIn("serve --port 8123", path.read_text(encoding="utf-8"))
         self.assertEqual(systemctl.call_args_list, [
+            mock.call("user", "show", "--all", "--property=LoadState,ActiveState,UnitFileState,FragmentPath",
+                      "lablord.service"),
             mock.call("user", "daemon-reload"),
-            mock.call("user", "enable", "lablord.service"),
             mock.call("user", "restart", "lablord.service"),
+            mock.call("user", "enable", "lablord.service"),
         ])
 
     def test_system_scope_requires_root(self):

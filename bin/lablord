@@ -5,7 +5,7 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent.parent
 DEBIAN_PACKAGES = APP_DIR / ".deps" / "debian" / "usr" / "lib" / "python3" / "dist-packages"
 if DEBIAN_PACKAGES.is_dir():
-    sys.path.append(str(DEBIAN_PACKAGES))
+    sys.path.append(str(DEBIAN_PACKAGES.resolve()))
 sys.path.insert(0, str(APP_DIR / "src"))
 sys.path.insert(0, str(APP_DIR))
 

@@ -15,7 +15,7 @@
 
   async function check() {
     const current = form();
-    if (!current || current.inert || checking || document.hidden) return;
+    if (!document.getElementById("session-warning").hidden || !current || current.inert || checking || document.hidden) return;
     const before = swaps;
     checking = true;
     const request = new AbortController();
@@ -24,6 +24,10 @@
       const response = await fetch(current.getAttribute("action") + "/version", {
         cache: "no-store", signal: request.signal,
       });
+      if (response.status === 401 || response.status === 503) {
+        document.getElementById("session-warning").hidden = false;
+        return;
+      }
       const missing = response.status === 404;
       if (!missing && !response.ok) return;
       const latest = missing ? {} : await response.json();

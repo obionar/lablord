@@ -7,7 +7,7 @@
 <div class="ms-panel__header"><h2>Find parts</h2></div>
 <div class="ms-panel__body">
 <form method="get" action="/parts/" role="search" class="ms-toolbar ms-toolbar--stacked"
-      hx-get="/parts/" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit" hx-select-oob="#parts-status">
+      hx-sync="closest form:replace" hx-get="/parts/" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit" hx-select-oob="#parts-status">
 <div class="ms-cluster ms-cluster--end">
 <div class="ms-field"><label class="ms-sr-only" for="q">Search parts</label><input id="q" name="q" type="search" placeholder="name, value, package, location…" value="{{ q }}" maxlength="500" hx-get="/parts/" hx-trigger="input changed delay:250ms, search" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"></div>
 <button class="ms-button ms-button--primary" type="submit">Find</button>

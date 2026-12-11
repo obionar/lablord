@@ -7,9 +7,10 @@ Read README.md. The core package is the single authority for state rules; CLI, w
 ## Layout
 
 - `src/lablord/` — core package. `core.py` owns repair CRUD, state rules, and ticket-parts rules; `inventory.py` owns parts/categories/locations CRUD, validation, search, and stock rules. Every interface calls them; none reimplements the rules.
+- `photos.py` validates private ticket originals and generates previews. `backup.py` snapshots SQLite and originals together; SQL/JSON alone are incomplete. Use demo:demo only through `demo`, never `serve`.
 - `src/lablord/fixtures/demo.json` — bundled synthetic six-month demo fixture; imported only by fresh demo initialization.
 - `src/lablord/service.py` — user/system systemd unit rendering and service commands.
-- `src/lablord/web/` — Bottle app, Jinja2 templates, vendored static (htmx, pinned Monosharp, Inter font, favicon, app.css). `app.py` holds repair handlers, the merged shell/security, and all routes; `inventory.py` holds inventory page/action handlers. Handlers are testable functions; routes are thin wrappers.
+- `src/lablord/web/` — Bottle app, Jinja2 templates, local assets (htmx, Inter, favicon, style.css, shared app.js and ticket-only ticket-update.js). `app.py` wires the site and request guard; `auth.py` protects browser sessions. Shared HTTP helpers live in `common.py`; `customers.py`, `tickets.py` and `inventory.py` handle their own pages and actions. Handlers are testable functions; routes are thin wrappers.
 - `bin/setup-debian-deps` — rootless Debian package setup for the web app. Uses `/usr/bin/python3` and an ignored `.deps/debian/` fallback instead of a venv.
 - `bin/lablord` — entry script; resolves symlinks so the installed CLI finds the app-relative data dir.
 - `config.py` — user config (shop name, data path).
@@ -19,15 +20,15 @@ Read README.md. The core package is the single authority for state rules; CLI, w
 
 ## Constraints
 
-- Python, stdlib-first; the CLI has zero third-party deps. Web uses Debian's Jinja2 and Bottle plus vendored static files.
-- SQLite one file per data dir (`lablord.db`, schema v4, six tables); prices as integer cents (never float); `tickets.customer_id` nullable; older repair DBs migrate in `connect()`.
+- Python, stdlib-first; ordinary CLI operations have no third-party deps. Photo processing and preview regeneration require Debian python3-pil. Web uses Debian's Jinja2 and Bottle plus vendored static files.
+- SQLite one file per data dir (`lablord.db`, schema v5, seven tables); prices as integer cents (never float); `tickets.customer_id` nullable; older repair DBs migrate in `connect()`.
 - Repair state rules (server-enforced): toggles settable only while closed; picked-up yes→no auto-reopens and resets repaired; prices locked only while closed AND paid; any price edit clears paid; total derived, never writable.
 - Ticket-parts rules (server-enforced): add consumes stock atomically, remove restores; lines lock under the same closed+paid rule; deleting an open ticket restores its parts, a closed ticket keeps them consumed; a part used in any ticket cannot be deleted. `parts_cents` stays manual.
 - Inventory rules: quantity whole 0…1,000,000,000 (CHECK + core validation); `adjust_quantity`/`_move_stock` atomic conditional UPDATE; category/location deletes SET NULL; names unique case-insensitively; search `ifold`, ANDed terms, 500-char cap.
 - Transactions: `db.transaction()` starts an immediate write transaction and joins an existing one; core writes use `db.atomic`; `_move_stock` is the single shared stock-movement helper and joins its caller's transaction.
 - Parameterized queries for search; validation at every trust boundary; tests for non-trivial logic (stdlib unittest).
 - Web: server-rendered HTML (Bottle + Jinja2 + htmx + Monosharp), loopback-only, Host + Origin/CSRF guards, framing headers via `after_request` (error pages too), full-page 400/404/405, latin-1→UTF-8 `.decode()` recode of all form/query values (invalid UTF-8 → 400), Jinja2 autoescape, no-JS fallback, no telemetry. Fresh DB connection per request. White-only (`color-scheme: light`).
-- `src/lablord/web/static/monosharp.css` is a pinned copy of Monosharp; keep the commit and checksum in `PROVENANCE.md` current when re-vendoring.
+- Keep styles in `src/lablord/web/static/style.css`. Preserve the pinned Monosharp layers and MIT notice. Update the served checksum in `PROVENANCE.md` after CSS edits, and the upstream commit and checksum when re-vendoring.
 - Keep public files self-contained; do not reference private notes or local checkouts.
 - Do not add a dependency, push, tag, publish, or create a remote without explicit owner authorization.
 

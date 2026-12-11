@@ -7,22 +7,21 @@ from pathlib import Path
 from . import db
 
 TABLES = (("locations", "id"), ("categories", "id"), ("components", "id"),
-          ("customers", "id"), ("tickets", "id"), ("ticket_parts", "ticket_id, component_id"))
+          ("customers", "id"), ("tickets", "id"), ("ticket_parts", "ticket_id, component_id"),
+          ("ticket_photos", "id"))
 
 
 def _write_atomic(path, text):
-    path = Path(path).resolve()
+    path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
+        os.link(tmp, path)
+    except FileExistsError:
+        raise FileExistsError(f"export destination already exists: {path}; choose a different --out path") from None
+    finally:
+        os.unlink(tmp)
 
 
 def export(con, out=None):
@@ -40,7 +39,10 @@ def export(con, out=None):
                     f"SELECT 1 FROM {table} WHERE " + " OR ".join(f"instr({col}, char(0)) > 0" for col in columns) + " LIMIT 1"
                 ).fetchone():
                     raise ValueError(f"cannot export SQL: {table} contains a zero byte in text")
-            text = "\n".join(con.iterdump()) + f"\nPRAGMA user_version={db.SCHEMA_VERSION};\n"
+            dump = list(con.iterdump())
+            # iterdump can emit child rows before their parent tables exist.
+            dump.insert(-1, f"PRAGMA user_version={db.SCHEMA_VERSION};")
+            text = "\n".join(["PRAGMA foreign_keys=OFF;", *dump, "PRAGMA foreign_keys=ON;", ""])
         else:
             data = {"schema_version": db.SCHEMA_VERSION,
                     "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}

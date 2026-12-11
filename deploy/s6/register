@@ -1,0 +1,38 @@
+#!/bin/sh
+# Register LabLord in the unprivileged Hermes s6 tree, not the PID 1 tree.
+set -eu
+umask 077
+s6=/package/admin/s6/command
+scan=/run/hermes-service
+
+if [ "$(id -u)" = 0 ]; then
+    exec "$s6/s6-setuidgid" hermes /bin/sh "$0" "$@"
+fi
+
+[ ! -L "$scan" ] && [ -d "$scan" ] && [ -w "$scan" ] || {
+    printf '%s\n' "LabLord: the unprivileged Hermes s6 tree is unavailable at $scan" >&2
+    exit 1
+}
+
+register() (
+    service=$scan/$1
+    staged=$(mktemp -d "$scan/.lablord.XXXXXXXX")
+    trap 'rm -rf -- "$staged"' EXIT
+    printf '%s\n' '#!/bin/sh' 'umask 077' 'unset PYTHONHOME PYTHONPATH NOTIFY_SOCKET' "$2" > "$staged/run"
+    chmod 0755 "$staged/run"
+    if [ -e "$service" ] || [ -L "$service" ]; then
+        if [ -L "$service" ] || ! cmp -s "$staged/run" "$service/run"; then
+            printf '%s\n' "LabLord: refusing to replace the existing s6 slot at $service" >&2
+            exit 1
+        fi
+    else
+        mv -T -- "$staged" "$service"
+    fi
+)
+
+register lablord 'exec /opt/data/lablord/bin/lablord serve --unix-socket /opt/data/lablord/.run/browser.sock'
+
+# During container boot the scan starts after the init hooks return.
+if [ -p "$scan/.s6-svscan/control" ]; then
+    "$s6/s6-svscanctl" -a "$scan"
+fi
