@@ -291,6 +291,14 @@ class PartActions(Base):
         status, _, _ = self.get(f"/parts/{pid}")
         self.assertEqual(status, 404)
 
+    def test_delete_used_part_stays_on_part_page(self):
+        pid = self.con.execute("SELECT component_id FROM ticket_parts LIMIT 1").fetchone()[0]
+        status, _, body = self.post(f"/parts/{pid}/delete")
+        self.assertEqual(status, 409)
+        self.assertIn("Part is used in 1 ticket(s)", body)
+        self.assertIn(f'action="/parts/{pid}/delete"', body)
+        self.assertEqual(self.get(f"/parts/{pid}")[0], 200)
+
     def test_create_validation_error_keeps_form(self):
         status, _, body = self.post("/parts/new", {"name": "", "quantity": "0"})
         self.assertEqual(status, 200)

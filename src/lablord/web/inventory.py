@@ -318,8 +318,12 @@ def act_part_adjust(con, render, pid, form, htmx):
 
 
 def act_part_delete(con, render, pid, htmx):
-    _part(con, pid)
-    core.delete_component(con, pid)
+    part = _part(con, pid)
+    try:
+        core.delete_component(con, pid)
+    except core.ValidationError as e:
+        kw = _part_kw(con, part, _part_data_from_row(part), {}, _notice("error", str(e)))
+        return Result(409, render("part_form.html", **kw))
     return Result(200 if htmx else 303, "", {"HX-Redirect" if htmx else "Location": "/parts/?notice=part-deleted"})
 
 

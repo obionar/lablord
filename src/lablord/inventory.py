@@ -1,6 +1,5 @@
 # Inventory writes use db.atomic; _move_stock joins its caller's transaction.
 import sqlite3
-from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from . import db
@@ -387,18 +386,3 @@ def list_locations(con):
 
 def delete_location(con, lid):
     return _delete_named(con, "locations", "Location", "location_id", lid)
-
-
-# --- export ----------------------------------------------------------------
-
-def export_data(con):
-    def rows(sql):
-        return [dict(r) for r in con.execute(sql).fetchall()]
-
-    return {
-        "schema_version": db.SCHEMA_VERSION,
-        "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "locations": rows("SELECT * FROM locations ORDER BY id"),
-        "categories": rows("SELECT * FROM categories ORDER BY id"),
-        "components": rows("SELECT * FROM components ORDER BY id"),
-    }

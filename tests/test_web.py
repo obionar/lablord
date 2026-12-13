@@ -188,37 +188,18 @@ class Polish(Base):
 
 
 class Actions(Base):
-    def test_state_negotiation(self):
-        h = web.act_ticket_state(self.con, self.render, 1, {"status": "closed"}, True)
-        self.assertEqual(h.status, 200)
-        n = web.act_ticket_state(self.con, self.render, 1, {"status": "open"}, False)
-        self.assertEqual(n.status, 303)
-
-    def test_state_gating(self):
-        web.act_ticket_state(self.con, self.render, 1, {"status": "open", "paid": "1"}, True)
+    def test_status_negotiation_and_open_gating(self):
+        r = web.act_repair_action(self.con, self.render, 1,
+                                  {"action": "status", "state": "repaired", "state_snapshot": "open,0,0"}, False)
+        self.assertEqual(r.status, 303)
+        r = web.act_repair_action(self.con, self.render, 1,
+                                  {"action": "status", "state": "open", "state_snapshot": "repaired,0,0"}, True)
+        self.assertEqual(r.status, 200)
+        self.assertFalse(core.get_ticket(self.con, 1)["closed"])
+        r = web.act_repair_action(self.con, self.render, 1,
+                                  {"action": "status", "state": "open", "payment": "1", "state_snapshot": "open,0,0"}, True)
+        self.assertIn("can only change while closing", r.body)
         self.assertEqual(core.get_ticket(self.con, 1)["paid"], 0)
-        web.act_ticket_state(self.con, self.render, 2, {"status": "closed", "picked_up": "1", "paid": "1"}, True)
-        self.assertEqual(core.get_ticket(self.con, 2)["paid"], 1)
-
-    def test_state_return_auto_reopens(self):
-        web.act_ticket_state(self.con, self.render, 2, {"status": "closed", "picked_up": "1"}, True)
-        web.act_ticket_state(self.con, self.render, 2, {"status": "closed"}, True)
-        t = core.get_ticket(self.con, 2)
-        self.assertEqual(t["closed"], 0)
-        self.assertEqual(t["picked_up"], 0)
-
-    def test_unsaved_text_preserved_on_state(self):
-        form = {"status": "closed", "paid": "1", "repair_report": "unsaved note", "brand": "TypedBrand"}
-        r = web.act_ticket_state(self.con, self.render, 2, form, True)
-        self.assertIn("unsaved note", r.body)
-        self.assertIn("TypedBrand", r.body)
-
-    def test_state_return_applies_payment_change(self):
-        core.set_toggle(self.con, 3, "picked_up", 1)
-        web.act_ticket_state(self.con, self.render, 3,
-                             {"status": "closed", "picked_up": "0", "paid": "0", "repaired": "0"}, False)
-        t = core.get_ticket(self.con, 3)
-        self.assertEqual((t["closed"], t["picked_up"], t["paid"], t["repaired"]), (0, 0, 0, 0))
 
     def test_price_lock(self):
         r = web.act_ticket_prices(self.con, self.render, 3, {"parts": "1.00", "repair": "2.00"}, True)
@@ -233,8 +214,16 @@ class Actions(Base):
         self.assertIn("ms-notice--error", r.body)
         self.assertIn("-5", r.body)
 
+    def test_blank_price_is_rejected_not_ignored(self):
+        before = core.get_ticket(self.con, 1)["repair_cents"]
+        r = web.act_ticket_prices(self.con, self.render, 1, {"parts": "1.00", "repair": ""}, True)
+        self.assertIn("ms-notice--error", r.body)
+        self.assertNotIn("Prices updated", r.body)
+        self.assertIn("enter an amount (0 for none)", r.body)
+        self.assertEqual(core.get_ticket(self.con, 1)["repair_cents"], before)
+
     def test_prices_success_clears_paid(self):
-        web.act_ticket_state(self.con, self.render, 3, {"status": "open"}, False)
+        core.set_status(self.con, 3, "open")
         r = web.act_ticket_prices(self.con, self.render, 3, {"parts": "1.00", "repair": "2.00"}, True)
         self.assertIn("ms-notice--success", r.body)
         self.assertEqual(core.get_ticket(self.con, 3)["paid"], 0)

@@ -233,11 +233,12 @@ class CategoriesAndLocations(Base):
 
 class ExportAndSeed(Base):
     def test_export_json_shape(self):
-        data = core.export_data(self.con)
+        out = Path(self.tmp.name) / "x.json"
+        export.export(self.con, str(out))
+        data = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(data["schema_version"], db.SCHEMA_VERSION)
         self.assertEqual(len(data["components"]), 28)
         self.assertIn("exported_at", data)
-        json.dumps(data)
 
     def test_export_refuses_database_path(self):
         with self.assertRaises(ValueError):

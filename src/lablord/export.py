@@ -1,9 +1,13 @@
 import json
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
-from . import db, inventory
+from . import db
+
+TABLES = (("locations", "id"), ("categories", "id"), ("components", "id"),
+          ("customers", "id"), ("tickets", "id"), ("ticket_parts", "ticket_id, component_id"))
 
 
 def _write_atomic(path, text):
@@ -30,7 +34,7 @@ def export(con, out=None):
     con.execute("BEGIN")
     try:
         if out and Path(out).suffix == ".sql":
-            for table in ("customers", "tickets", "locations", "categories", "components"):
+            for table, _ in TABLES:
                 columns = [row[1] for row in con.execute(f"PRAGMA table_info({table})") if row[2].upper() == "TEXT"]
                 if columns and con.execute(
                     f"SELECT 1 FROM {table} WHERE " + " OR ".join(f"instr({col}, char(0)) > 0" for col in columns) + " LIMIT 1"
@@ -38,8 +42,9 @@ def export(con, out=None):
                     raise ValueError(f"cannot export SQL: {table} contains a zero byte in text")
             text = "\n".join(con.iterdump()) + f"\nPRAGMA user_version={db.SCHEMA_VERSION};\n"
         else:
-            data = inventory.export_data(con)
-            for table, order in (("customers", "id"), ("tickets", "id"), ("ticket_parts", "ticket_id, component_id")):
+            data = {"schema_version": db.SCHEMA_VERSION,
+                    "exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            for table, order in TABLES:
                 data[table] = [dict(r) for r in con.execute(f"SELECT * FROM {table} ORDER BY {order}")]
             text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
     finally:

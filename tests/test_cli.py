@@ -90,4 +90,4 @@ class Cli(unittest.TestCase):
         con.commit()
         con.close()
         self.assertEqual(self.run_cli("stats")[0], 1)
-        self.assertEqual(self.run_cli("serve", "--port", "0")[0], 1)
+        self.assertEqual(self.run_cli("serve", "--port", "8000")[0], 1)

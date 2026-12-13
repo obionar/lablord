@@ -10,7 +10,9 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 ## Setup
 
 - CLI: `lablord` (symlinked from the repo `bin/lablord`). If not on PATH, run `<repo>/bin/lablord`.
-- Always pass `--data-dir PATH` to choose the store. Use `--data-dir <repo>/demo` for experiments; never seed or modify the live `data/` dir unless the user asks.
+- Real store: `lablord init` creates the default `data/` database; `lablord serve` runs it.
+- Demo store: `lablord init --demo` creates a fresh JSON-seeded `demo/` database. `lablord demo` initializes it only when missing, opens the browser, and serves until Ctrl+C.
+- Pass global `--data-dir PATH` before the command to use another location. Use a demo or temporary directory for experiments; never initialize, seed, or modify the live `data/` dir unless the user asks.
 - Add `--json` to list/show/stats for machine-readable output; parse it rather than scraping text.
 
 ## Repair workflows
@@ -52,7 +54,10 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 
 - Every destructive delete requires `--yes` in non-interactive use: customers, tickets, parts, categories, and locations. Confirm the exact record with `show` first; `customers delete --cascade` also deletes their repairs.
 - `export --out backup.sql` is a restorable backup of the whole merged DB (JSON export is for inspection); it refuses to overwrite the live database file.
-- `seed` refuses a non-empty database; `--force` destroys existing data. Use it only on the demo sandbox.
+- Stop processes using the database before `init --force`; non-interactive replacement also needs `--yes`. Use `init --demo` only for demo/temporary stores.
+- `seed` refuses a non-empty database; `--force` destroys existing data and needs `--yes` non-interactively. It is the small smoke fixture, not the rich demo.
+- `lablord demo` never overwrites an existing demo database. `serve` requires an initialized database.
+- `service install|start|stop` defaults to the user systemd manager; `--scope system` is root-only and must target an intentional non-root runtime user.
 
 ## Exit codes
 

@@ -2,8 +2,11 @@ import argparse
 import json
 import sqlite3
 import sys
+import threading
+import webbrowser
+from pathlib import Path
 
-from . import core, db, export, inventory, money, seed
+from . import core, db, export, inventory, money, seed, service
 
 
 def _rows(rows):
@@ -69,21 +72,31 @@ def _named_table(rows):
     )
 
 
-def _confirm(label, args):
+def _confirm(label, args, action="Delete"):
     if getattr(args, "yes", False):
         return True
     if not sys.stdin.isatty():
         raise inventory.ValidationError(f"{label}: pass --yes to confirm in non-interactive mode.")
-    answer = input(f"Delete {label}? [y/N] ")
+    answer = input(f"{action} {label}? [y/N] ")
     if answer.strip().lower() in ("y", "yes"):
         return True
     print("cancelled")
     return False
 
 
+def _port(value):
+    try:
+        port = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("port must be an integer") from exc
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+    return port
+
+
 def _build_parser():
     parser = argparse.ArgumentParser(prog="lablord", description="LabLord — repair-shop manager with parts inventory.")
-    parser.add_argument("--data-dir", metavar="PATH", help="data directory (default: app data/)")
+    parser.add_argument("--data-dir", metavar="PATH", help="override the app's data/ or demo/ directory")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     cust = sub.add_parser("customers").add_subparsers(dest="action", required=True)
@@ -168,8 +181,27 @@ def _build_parser():
 
     p = sub.add_parser("stats"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("export"); p.add_argument("--out")
-    p = sub.add_parser("seed"); p.add_argument("--force", action="store_true")
-    p = sub.add_parser("serve"); p.add_argument("--port", type=int, default=8000)
+    p = sub.add_parser("seed"); p.add_argument("--force", action="store_true"); p.add_argument("--yes", action="store_true")
+    p = sub.add_parser("init", help="create a fresh shop or demo database")
+    p.add_argument("--demo", action="store_true", help="use demo/ and load six months of synthetic records")
+    p.add_argument("--force", action="store_true", help="replace an existing database; stop the app first")
+    p.add_argument("--yes", action="store_true", help="confirm replacement without prompting")
+
+    p = sub.add_parser("demo", help="open a temporary demo in the browser")
+    p.add_argument("--port", type=_port, default=8000, help="loopback port (default: 8000)")
+    p.add_argument("--no-browser", action="store_true", help="print the URL without opening a browser")
+    p = sub.add_parser("serve", help="serve the initialized shop database")
+    p.add_argument("--port", type=_port, default=8000, help="loopback port (default: 8000)")
+
+    svc = sub.add_parser("service", help="manage a systemd service")
+    actions = svc.add_subparsers(dest="service_action", required=True)
+    for action in ("install", "start", "stop"):
+        p = actions.add_parser(action)
+        p.add_argument("--scope", choices=["user", "system"], default="user",
+                       help="systemd manager (default: user)")
+        if action == "install":
+            p.add_argument("--port", type=_port, default=8000, help="loopback port (default: 8000)")
+            p.add_argument("--user", help="non-root runtime account for a system installation")
     return parser
 
 
@@ -349,32 +381,105 @@ def _dispatch(con, args):
     elif cmd == "export":
         export.export(con, args.out)
     elif cmd == "seed":
+        if args.force and not _confirm("ALL existing data and reseed with demo data", args):
+            return 0
         counts = seed.seed(con, force=args.force)
         print(f"seeded {counts['customers']} customers, {counts['tickets']} tickets, "
               f"{counts['categories']} categories, {counts['locations']} locations, {counts['components']} parts")
     return 0
 
 
-def main(argv=None, default_data_dir=None):
+def _init(args, data_dir):
+    target = data_dir / db.FILENAME
+    replacing = args.force and (target.exists() or target.is_symlink())
+    if replacing and not _confirm(str(target), args, action="Replace"):
+        return 0
+    path = db.initialize(data_dir, seed.import_demo if args.demo else None, overwrite=replacing)
+    print(f"initialized {'demo' if args.demo else 'real'} database at {path}")
+    return 0
+
+
+def _serve(args, data_dir):
+    is_demo = args.cmd == "demo"
+    target = data_dir / db.FILENAME
+    if not is_demo and not target.is_file():
+        raise FileNotFoundError(f"no initialized database at {target}; run lablord init first")
+    try:
+        from .web.app import run
+    except ImportError as exc:
+        raise RuntimeError(f"{args.cmd} needs web deps; run: "
+                           "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt") from exc
+    if is_demo and not target.is_file():
+        try:
+            path = db.initialize(data_dir, populate=seed.import_demo)
+        except FileExistsError:
+            if not target.is_file():
+                raise
+        else:
+            print(f"initialized demo database at {path}")
+    db.connect(data_dir, create=False).close()
+
+    def ready(url):
+        if is_demo:
+            print("LabLord demo — explore six months of synthetic repair-shop activity.")
+            print("Start at the Dashboard, then try Tickets, Customers, and Parts.")
+            print(f"Demo data: {data_dir}")
+        print(f"Open {url} in your browser.")
+        print("Press Ctrl+C to stop the server.", flush=True)
+        if is_demo and not args.no_browser:
+            threading.Thread(target=_open_browser, args=(url,), daemon=True).start()
+
+    try:
+        return run(data_dir, args.port, ready=ready)
+    except KeyboardInterrupt:
+        print("\nServer stopped.")
+        return 0
+
+
+def _open_browser(url):
+    try:
+        if webbrowser.open(url):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print(f"Could not open a browser automatically. Visit {url} to continue.", flush=True)
+
+
+def _service(args, data_dir):
+    if args.service_action == "install":
+        path = service.install(data_dir, port=args.port, scope=args.scope, user=args.user)
+        print(f"installed and started {args.scope} service: {path}")
+        if args.scope == "user":
+            print("To keep it running after logout and start it at boot, run: loginctl enable-linger $USER")
+    else:
+        service.control(args.service_action, args.scope)
+        print(f"{args.scope} service: {args.service_action} completed")
+    return 0
+
+
+def main(argv=None, default_data_dir=None, default_demo_data_dir=None):
     args = _build_parser().parse_args(argv)
-    data_dir = args.data_dir or default_data_dir
-    if data_dir is None:
-        print("error: no data directory (pass --data-dir)", file=sys.stderr)
-        return 1
-    if args.cmd == "serve":
-        try:
-            from .web.app import run
-        except ImportError:
-            print("error: serve needs web deps; run: python3 -m venv .venv && .venv/bin/pip install -r requirements.txt", file=sys.stderr)
-            return 1
-        try:
-            db.connect(data_dir).close()
-            return run(data_dir, args.port)
-        except (OSError, OverflowError, sqlite3.Error, RuntimeError) as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 1
     con = None
     try:
+        if args.cmd == "service" and args.service_action != "install":
+            return _service(args, None)
+        is_demo = args.cmd == "demo" or (args.cmd == "init" and args.demo)
+        selected = args.data_dir or (default_demo_data_dir if is_demo else default_data_dir)
+        if selected is None:
+            raise ValueError("no data directory (pass --data-dir)")
+        data_dir = Path(selected).resolve()
+        if is_demo and default_data_dir is not None:
+            live_db = (Path(default_data_dir) / db.FILENAME).resolve()
+            demo_db = (data_dir / db.FILENAME).resolve()
+            if demo_db == live_db or (demo_db.is_file() and live_db.is_file() and demo_db.samefile(live_db)):
+                raise ValueError("choose a demo directory separate from the configured shop database")
+        if args.cmd == "init":
+            return _init(args, data_dir)
+        if args.cmd in ("demo", "serve"):
+            return _serve(args, data_dir)
+        if args.cmd == "service":
+            return _service(args, data_dir)
+
         con = db.connect(data_dir)
         if args.cmd == "tickets" and args.action == "edit":
             with db.transaction(con):

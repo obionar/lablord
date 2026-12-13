@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from lablord import cli, db
 
@@ -133,7 +134,11 @@ class Cli(unittest.TestCase):
         code, _, err = self.run_cli("seed")
         self.assertEqual(code, 1)
         self.assertIn("not empty", err)
-        self.assertEqual(self.run_cli("seed", "--force")[0], 0)
+        with mock.patch("sys.stdin", io.StringIO()):
+            code, _, err = self.run_cli("seed", "--force")
+        self.assertEqual(code, 1)
+        self.assertIn("--yes", err)
+        self.assertEqual(self.run_cli("seed", "--force", "--yes")[0], 0)
 
     def test_usage_exit(self):
         with self.assertRaises(SystemExit) as cm:

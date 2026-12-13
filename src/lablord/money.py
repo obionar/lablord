@@ -4,6 +4,8 @@ MAX_CENTS = 2**63 - 1
 
 
 def parse_cents(text):
+    if not str(text).strip():
+        raise ValueError("enter an amount (0 for none)")
     try:
         amount = Decimal(text)
         if not amount.is_finite() or amount < 0:

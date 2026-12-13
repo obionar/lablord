@@ -1,6 +1,8 @@
 from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlparse
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
 import bottle
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -355,34 +357,13 @@ def act_repair_action(con, render, tid, form, htmx):
 
 
 @db.atomic
-def act_ticket_state(con, render, tid, form, htmx):
-    t = _ticket(con, tid)
-    current = "closed" if t["closed"] else "open"
-    status = form.get("status") or current
-    if status not in ("open", "closed"):
-        status = current
-    if status != current:
-        core.set_status(con, tid, status)
-    t = _ticket(con, tid)
-    if t["closed"]:
-        # picked_up=no can reopen the ticket; apply it last so no other choice is skipped.
-        for field in ("paid", "repaired", "picked_up"):
-            val = 1 if form.get(field) in ("1", "yes", "on") else 0
-            if val != t[field]:
-                core.set_toggle(con, tid, field, val)
-                t = _ticket(con, tid)
-                if not t["closed"]:
-                    break
-    return _ticket_result(con, render, tid, form, None, _notice("success", "State updated."), htmx)
-
-
-@db.atomic
 def act_ticket_prices(con, render, tid, form, htmx):
     t = _ticket(con, tid)
     parts_raw, repair_raw = form.get("parts"), form.get("repair")
     try:
-        parts = money.parse_cents(parts_raw) if parts_raw not in (None, "") else t["parts_cents"]
-        repair = money.parse_cents(repair_raw) if repair_raw not in (None, "") else t["repair_cents"]
+        # An absent field keeps its price; a blank one is an error, not a silent no-op.
+        parts = money.parse_cents(parts_raw) if parts_raw is not None else t["parts_cents"]
+        repair = money.parse_cents(repair_raw) if repair_raw is not None else t["repair_cents"]
     except ValueError as e:
         return _ticket_result(con, render, tid, form, {"prices": str(e)}, _notice("error", str(e)), htmx, section="prices")
     try:
@@ -418,8 +399,7 @@ def act_ticket_part_add(con, render, tid, form, htmx):
     if pid is None:
         return _ticket_result(con, render, tid, form, {}, _notice("error", "Choose a part."), htmx, section="parts")
     try:
-        qty = form.get("qty", "" if form.get("action") == "add-part" else 1)
-        core.add_ticket_part(con, tid, pid, qty, expected_qty=_expected_part_qty(form, pid))
+        core.add_ticket_part(con, tid, pid, form.get("qty", ""), expected_qty=_expected_part_qty(form, pid))
     except (core.RuleError, inventory.ValidationError, inventory.NotFound) as e:
         return _ticket_result(con, render, tid, form, {}, _notice("error", str(e)), htmx, section="parts")
     return _ticket_result(con, render, tid, dict(form, part_id="", qty="1"), None,
@@ -459,7 +439,7 @@ def create_app(data_dir, shop_name="LabLord"):
 
     @contextmanager
     def conn():
-        c = db.connect(data_dir)
+        c = db.connect(data_dir, create=False)
         try:
             yield c
         finally:
@@ -606,30 +586,10 @@ def create_app(data_dir, shop_name="LabLord"):
                 return handle(act_ticket_part_remove, c, render, tid, pid, data, htmx())
             return handle(handler or act_repair_action, c, render, tid, data, htmx())
 
-    @app.post("/tickets/<tid:int>/state")
-    def ticket_state(tid):
-        with conn() as c:
-            return handle(act_ticket_state, c, render, tid, form(), htmx())
-
-    @app.post("/tickets/<tid:int>/prices")
-    def ticket_prices(tid):
-        with conn() as c:
-            return handle(act_ticket_prices, c, render, tid, form(), htmx())
-
     @app.post("/tickets/<tid:int>/delete")
     def ticket_delete(tid):
         with conn() as c:
             return handle(act_ticket_delete, c, render, tid, htmx())
-
-    @app.post("/tickets/<tid:int>/parts")
-    def ticket_part_add(tid):
-        with conn() as c:
-            return handle(act_ticket_part_add, c, render, tid, form(), htmx())
-
-    @app.post("/tickets/<tid:int>/parts/<pid:int>/delete")
-    def ticket_part_remove(tid, pid):
-        with conn() as c:
-            return handle(act_ticket_part_remove, c, render, tid, pid, form(), htmx())
 
     # --- inventory routes (handlers in web/inventory.py) --------------------
 
@@ -745,8 +705,21 @@ def create_app(data_dir, shop_name="LabLord"):
     return app
 
 
-def run(data_dir, port=8000):
+def run(data_dir, port=8000, *, ready=None):
     import config
+
+    class QuietHandler(WSGIRequestHandler):
+        def log_request(self, *args, **kwargs):
+            pass
+
     app = create_app(data_dir, getattr(config, "SHOP_NAME", "LabLord"))
-    app.run(host="127.0.0.1", port=port, quiet=True)
+    # One thread per request, so an idle browser preconnect cannot block the rest.
+    # Safe because every request opens its own DB connection.
+    class ThreadingServer(ThreadingMixIn, WSGIServer):
+        daemon_threads = True
+
+    with make_server("127.0.0.1", port, app, server_class=ThreadingServer, handler_class=QuietHandler) as server:
+        if ready is not None:
+            ready(f"http://127.0.0.1:{server.server_port}")
+        server.serve_forever()
     return 0

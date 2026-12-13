@@ -11,23 +11,32 @@ Milestone 3 complete: one app merging the repair manager and the parts inventory
 ## Quickstart
 
 ```bash
-# from the repo root; no install needed
-bin/lablord --data-dir demo seed          # load synthetic demo data (repairs + inventory)
-bin/lablord --data-dir demo customers list
-bin/lablord --data-dir demo tickets list --picked-up --unpaid   # picked up but unpaid
-bin/lablord --data-dir demo parts list --stock out              # parts to reorder
-bin/lablord --data-dir demo tickets parts list 1                # parts used by ticket 1
-bin/lablord --data-dir demo stats
+# from the repo root; one-time web dependency setup
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+bin/lablord demo
+```
+
+`lablord demo` creates the demo database on first run, opens the browser, and keeps the temporary server running until Ctrl+C. Use `--no-browser` on a headless machine or `--port 9000` to choose another port. To create the demo without serving it, run `bin/lablord init --demo`.
+
+When you're ready to set up your shop:
+
+```bash
+bin/lablord init
+bin/lablord serve
 ```
 
 Install the CLI on your PATH (optional):
 
 ```bash
+mkdir -p ~/.local/bin
 ln -s "$PWD/bin/lablord" ~/.local/bin/lablord
+lablord demo
 lablord --data-dir ~/dev/lablord/demo stats   # use an absolute path from elsewhere
 ```
 
-The default data dir is the app-relative `data/`. `--data-dir PATH` overrides it per command (flag > `config.py` > default); a relative path resolves against your current directory.
+`lablord init` creates the app-relative `data/` database; `lablord init --demo` creates the app-relative `demo/` database. The global `--data-dir PATH` overrides either default (flag > `config.py` > default); a relative path resolves against your current directory. `serve` requires an initialized database and never silently creates live storage.
 
 ## Commands
 
@@ -57,11 +66,15 @@ lablord [--data-dir PATH] COMMAND
   locations  list|add|show|edit|delete   (same shape as categories)
   stats     [--json]
   export    [--out PATH]        # .sql -> SQL dump, else JSON; no --out prints JSON
-  seed      [--force]           # synthetic data; refuses a non-empty DB unless --force
-  serve     [--port 8000]       # web UI (needs the venv); loopback only
+  init      [--demo] [--force [--yes]]   # fresh DB in data/ (or demo/ with --demo)
+  demo      [--port 8000] [--no-browser] # ensure demo DB, introduce, open browser, serve
+  seed      [--force [--yes]]   # small smoke fixture; refuses a non-empty DB unless --force
+  serve     [--port 8000]       # web UI (needs the venv); loopback; requires initialized DB
+  service   install [--scope user|system] [--port 8000] [--user USER]
+  service   start|stop [--scope user|system]
 ```
 
-Exit codes: 0 ok, 1 error (stderr), 2 usage. `--json` gives machine-readable output for scripts and agents. `--category`/`--location` accept an id, a name, or `none`. Every destructive delete asks for confirmation; scripts and agents must pass `--yes`.
+Exit codes: 0 ok, 1 error (stderr), 2 usage. `--json` gives machine-readable output for scripts and agents. `--category`/`--location` accept an id, a name, or `none`. Every destructive delete asks for confirmation; scripts and agents must pass `--yes`. `init --force` also requires `--yes` in non-interactive use.
 
 ## State rules (enforced in the core, shared by every interface)
 
@@ -97,7 +110,15 @@ The v4 migration prevents IDs from being reused going forward. It cannot recover
 
 ## Demo / dev sandbox
 
-`demo/` is a gitignored sandbox for demonstration, development, and manual testing, separate from the live `data/` store. Seed it with `--data-dir demo seed` (customers, tickets, categories, locations, parts, and parts used on the open demo ticket); reset by deleting `demo/lablord.db` or re-seeding with `--force`. Run demo commands from the repo root or pass an absolute `--data-dir`.
+`demo/` is a gitignored sandbox for demonstration, development, and manual testing, separate from the live `data/` store. `lablord init --demo` loads `src/lablord/fixtures/demo.json`: 65 synthetic customers, 183 tickets across six months, 57 parts, and stock levels that reflect parts used in repairs. The six-month ticket history ends yesterday (UTC) each time you initialize it.
+
+`lablord demo` initializes that database only when it is missing, prints a short introduction and URL, opens the browser, and serves until Ctrl+C. To reset an existing demo, stop any server using it first:
+
+```bash
+bin/lablord init --demo --force --yes
+```
+
+For an isolated copy, run `bin/lablord --data-dir /path/to/scratch init --demo`. Initialization refuses to replace an existing database without `--force`.
 
 ## Backup
 
@@ -115,7 +136,7 @@ Or stop the app before copying `lablord.db` — copying a live database mid-writ
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python bin/lablord --data-dir demo serve   # http://127.0.0.1:8000
+bin/lablord demo   # http://127.0.0.1:8000
 ```
 
 Server-rendered pages (dashboard, customers, tickets, parts, categories, locations) with htmx live search and inline updates; every form also works without JavaScript. The ticket page separates repair details, status/payments, and repair report/parts-used into sharp panels; part actions preserve drafts elsewhere and a print summary uses saved values only. The web layer is a thin adapter over the same core rules as the CLI. Binds 127.0.0.1 only; Host + Origin/CSRF guards; framing headers on every response; UTF-8 form handling; no telemetry.
@@ -129,24 +150,32 @@ One process plus one data file. From a checkout:
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python bin/lablord --data-dir /path/to/data serve --port 8000
+bin/lablord init
+bin/lablord serve
 ```
 
-Point `--data-dir` at a persistent directory and back it up with `export`. Keep it on loopback: the app rejects non-loopback Host and Origin headers by design, and auth is not built in. To use it from another machine, tunnel the port over SSH (`ssh -L 8000:127.0.0.1:8000 user@host`) and open `http://127.0.0.1:8000`. Optional systemd user service:
+Point `--data-dir` at a persistent directory and back it up with `export`. Keep it on loopback: the app rejects non-loopback Host and Origin headers by design, and auth is not built in. To use it from another machine, tunnel the port over SSH (`ssh -L 8000:127.0.0.1:8000 user@host`) and open `http://127.0.0.1:8000`.
 
-```ini
-[Unit]
-Description=LabLord repair shop
-[Service]
-WorkingDirectory=%h/dev/lablord
-ExecStart=%h/dev/lablord/.venv/bin/python %h/dev/lablord/bin/lablord --data-dir %h/dev/lablord/data serve --port 8000
-UMask=0077
-Restart=on-failure
-[Install]
-WantedBy=default.target
+For an initialized shop, install a systemd user service:
+
+```bash
+bin/lablord service install
+bin/lablord service stop
+bin/lablord service start
 ```
 
-The CLI itself needs no dependencies (system Python); only `serve` needs the venv.
+For a system-wide service, use a checkout readable by the runtime user (for example `/opt/lablord`) and an existing non-root account (here `lablord`). Initialize a writable data directory as that user:
+
+```bash
+sudo install -d -o lablord -g lablord -m 700 /srv/lablord
+sudo -u lablord bin/lablord --data-dir /srv/lablord init
+sudo bin/lablord --data-dir /srv/lablord service install --scope system --user lablord
+sudo bin/lablord service stop --scope system
+```
+
+`service install` writes and enables `lablord.service`, then starts it or restarts it with the updated settings. The unit records absolute paths. For a custom path or port, use `bin/lablord --data-dir /path/to/data service install --port 9000`; `start` and `stop` use the installed settings. By default the unit goes under `~/.config/systemd/user/` (or `$XDG_CONFIG_HOME/systemd/user/`); system scope uses `/etc/systemd/system/`. A user service runs only while you are logged in; run `loginctl enable-linger $USER` once so it starts at boot and keeps running after logout.
+
+The CLI can use system Python; the web commands need Bottle and Jinja2. The launcher and service use the checkout's `.venv` when present.
 
 ## Development
 

@@ -26,6 +26,13 @@ class Export(unittest.TestCase):
         self.assertEqual(len(data["tickets"]), 6)
         self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
 
+    def test_json_covers_every_table(self):
+        out = Path(self.tmp.name) / "x.json"
+        export.export(self.con, str(out))
+        tables = {r[0] for r in self.con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        self.assertLessEqual(tables, set(json.loads(out.read_text())))
+
     def test_sql_file(self):
         out = Path(self.tmp.name) / "x.sql"
         export.export(self.con, str(out))
