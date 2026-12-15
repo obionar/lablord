@@ -1,11 +1,12 @@
 """Optional end-to-end browser acceptance for LabLord.
 
-Prerequisites: a separate test environment with Playwright and Chromium.
+Prerequisites: project dev dependencies and Chromium.
+  sh bin/setup-venv --dev
   scratch=$(mktemp -d)
   ./bin/lablord --data-dir "$scratch" seed
   ./bin/lablord --data-dir "$scratch" auth setup
   ./bin/lablord --data-dir "$scratch" serve &
-  LABLORD_URL=http://127.0.0.1:18743 SHOTS="$scratch/shots" CHROME=/path/to/chromium python3 tests/browser_check.py
+  LABLORD_URL=http://127.0.0.1:18743 SHOTS="$scratch/shots" CHROME=/path/to/chromium .venv/bin/python tests/browser_check.py
 
 Use a new scratch directory every run. Forced reseeding does not reset IDs,
 and this script uses fixture IDs and mutates records. Stop the server after testing.

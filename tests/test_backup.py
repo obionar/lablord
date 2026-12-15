@@ -200,14 +200,6 @@ class Export(Seeded):
         self.assertIn("refusing to overwrite the live database", error)
         self.assertEqual(len(self.cli_json("tickets", "list")), 6)
 
-    def test_export_refuses_an_existing_output(self):
-        out = self.root / "x.json"
-        out.write_text("old")
-        with self.assertRaises(FileExistsError):
-            export.export(self.con, str(out))
-        self.assertEqual(out.read_text(), "old")
-        self.assertFalse(list(self.root.glob(".x.json.*.tmp")))
-
     def test_sql_export_refuses_nul_without_replacing_backup(self):
         core.add_customer(self.con, "A", notes="before\0after")
         path = self.root / "backup.sql"

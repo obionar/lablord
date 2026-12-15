@@ -73,13 +73,16 @@ COMPONENTS = [
 
 @db.atomic
 def seed(con, force=False):
-    if con.execute("SELECT 1 FROM ticket_photos LIMIT 1").fetchone():
+    filename = con.execute("PRAGMA database_list").fetchone()[2]
+    if ((filename and db.has_photo_files(Path(filename).parent))
+            or con.execute("SELECT 1 FROM ticket_photos LIMIT 1").fetchone()):
         raise core.RuleError("Cannot reseed a database with repair photos. Use a fresh directory.")
     tables = ("ticket_parts", "tickets", "customers", "components", "categories", "locations")
     if not force:
         for table in tables:
             if con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
                 raise core.RuleError("database is not empty; use --force to reseed")
+    db.renew_generation(con)
     for table in tables:
         con.execute(f"DELETE FROM {table}")
 

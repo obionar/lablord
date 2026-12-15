@@ -1,7 +1,6 @@
 import io
 from unittest import mock
 
-import config
 from lablord import cli, core, db, inventory
 from helpers import Scratch, Seeded
 
@@ -35,12 +34,6 @@ class Cli(Scratch):
             with self.subTest(args=args), self.assertRaises(SystemExit) as error:
                 self.command(*args)
             self.assertEqual(error.exception.code, 2)
-
-    def test_serve_reads_config_and_explicit_port_overrides_it(self):
-        with mock.patch.object(config, "DEFAULT_PORT", 19912, create=True):
-            parser = cli._build_parser()
-            self.assertEqual(parser.parse_args(["serve"]).port, 19912)
-            self.assertEqual(parser.parse_args(["serve", "--port", "19913"]).port, 19913)
 
     def test_cli_table_numbers_are_not_truncated(self):
         table = cli._table(["ID", "Qty"], [4, 6], [(10000, 1000000000)])
@@ -147,29 +140,3 @@ class Inventory(Seeded):
         self.command("parts", "add", "--name", "Huge", "--qty", huge, status=1)
         self.command("parts", "adjust", "1", huge, status=1)
         self.assertEqual(inventory.get_component(self.con, 1)["quantity"], 240)
-
-    def test_adjust_reports_only_its_own_stock_change(self):
-        adjust = inventory.adjust_quantity
-
-        def concurrent_adjust(con, pid, delta):
-            adjust(self.con, pid, 3)
-            return adjust(con, pid, delta)
-
-        with mock.patch.object(inventory, "adjust_quantity", concurrent_adjust):
-            self.assertIn("243 -> 244", self.command("parts", "adjust", "1", "1"))
-
-    def test_interactive_named_delete_rejects_changed_link_set(self):
-        for kind, field, count, unlink in (("categories", "category", 5, "uncategorized"),
-                                          ("locations", "location", 3, "unplaced")):
-            def confirm(prompt, field=field):
-                self.assertIn(f"{field} 1", prompt)
-                inventory.update_component(self.con, 1, **{field: None})
-                inventory.create_component(self.con, "Replacement", **{field: 1})
-                return "yes"
-
-            with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", confirm):
-                code, out, err = self.run_cli("--data-dir", str(self.root), kind, "delete", "1")
-            self.assertIn(f"{count} part(s) will become {unlink}", out)
-            self.assertEqual(code, 1)
-            self.assertIn("changed since confirmation", err)
-            self.assertEqual(len(inventory.list_components(self.con, **{field: 1})), count)

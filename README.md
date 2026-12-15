@@ -6,16 +6,17 @@ Single shop, single user. Python + SQLite, CLI-first, with a server-rendered web
 
 ## Status
 
-Milestone 3 complete: one app merging the repair manager and the parts inventory — one CLI, one web app, one database, with parts consumed directly by repair tickets. Loopback-only, single user, no telemetry. Provision the local operator before starting the updated web service.
+LabLord v0.1: one app merging the repair manager and the parts inventory — one CLI, one web app, one database, with parts consumed directly by repair tickets. Loopback-only, single user, no telemetry. Provision the local operator before starting the updated web service.
 
 ## Quickstart
 
 ```bash
-# Debian with root in the host or image build:
-apt-get update && apt-get install -y --no-install-recommends python3 python3-bottle python3-jinja2 python3-pil
-# In an unprivileged Debian container, instead run: sh bin/setup-debian-deps
+# Requires Python 3.11+ with venv support. On Debian: apt-get install python3 python3-venv
+sh bin/setup-venv
 bin/lablord demo
 ```
+
+Dependencies are pinned in `requirements.txt` and installed only into `.venv`; `sh bin/setup-venv --dev` also installs Playwright for the optional browser checks. No system-wide Python libraries are required.
 
 The demo login is `demo:demo` (username `demo`, password `demo`). Never enter real customer information or images in the public demo. `lablord demo` creates the demo database on first run, opens the browser, and keeps the temporary server running until Ctrl+C. Use `--no-browser` on a headless machine or `--port 9000` to choose another port. To create the demo without serving it, run `bin/lablord init --demo`.
 
@@ -38,7 +39,7 @@ lablord --data-dir ~/dev/lablord/demo stats   # use an absolute path from elsewh
 
 `lablord init` creates the app-relative `data/` database; `lablord init --demo` creates the app-relative `demo/` database. The global `--data-dir PATH` overrides either default (flag > `config.py` > default); a relative path resolves against your current directory. Regular CLI commands and `serve` refuse a missing database instead of silently creating storage. `seed` is an explicit fixture initializer for testing.
 
-For a portable single-directory setup, keep the shop in `data/` and move it with the checkout while LabLord is stopped. Git ignores `data/`, so a clone or Git-only transfer does not include shop records. If the checkout moves, update any explicit `--data-dir` used by the agent and the web launcher.
+For a portable single-directory setup, keep the shop in `data/` and move it with the checkout while LabLord is stopped. Git ignores `data/` and `.venv/`, so a clone or Git-only transfer does not include shop records or the virtualenv. If the checkout moves, rerun `sh bin/setup-venv` and update any explicit `--data-dir` used by the agent and the web launcher.
 
 ## Commands
 
@@ -111,7 +112,7 @@ Parts in tickets (quantity consumption, no ledger):
 
 Inventory:
 
-- Quantity is a whole number 0…1,000,000,000; `parts adjust` is atomic and refuses a result outside that range.
+- Quantity is a whole number 0…1,000,000,000 (validated by the app and SQLite triggers installed on first open, including existing v5 stores); `parts adjust` is atomic and refuses a result outside that range.
 - Deleting a category/location keeps its parts (uncategorized/unplaced). Names are unique case-insensitively.
 - Search is case- and accent-insensitive, ANDs all terms, and is capped at 500 characters.
 
@@ -137,9 +138,9 @@ For an isolated copy, run `bin/lablord --data-dir /path/to/scratch init --demo`.
 
 ## Repair photos
 
-Install Debian `python3-pil` with JPEG, PNG and WebP support on the host or in the container image. Rootless `setup-debian-deps` only provisions the web framework, not the native image codecs. The regular repair CLI remains independent of Pillow. Use Create & add photos to save a new repair first or open Photos on an existing ticket. Check the repair and device before selecting Intake, During repair, Final or Other. Photos are optional even on closed or paid tickets. Use synthetic images in tests. Originals retain metadata, possibly GPS and serial numbers. Keep originals, thumbnails, previews, captions and backups private. Photos are not printed on customer summaries. Convert unsupported formats such as HEIC before upload.
+Pillow, with JPEG, PNG and WebP support, is installed into `.venv` by `sh bin/setup-venv`. The regular repair CLI does not import Pillow; photo operations do. Use Create & add photos to save a new repair first or open Photos on an existing ticket. Check the repair and device before selecting Intake, During repair, Final or Other. Photos are optional even on closed or paid tickets. Use synthetic images in tests. Originals retain metadata, possibly GPS and serial numbers. Keep originals, thumbnails, previews, captions and backups private. Photos are not printed on customer summaries. Convert unsupported formats such as HEIC before upload.
 
-Removing a customer link does not erase identifying photos. Before `--yes`, check `photo_count` and the linked repairs. For tickets with photos pass `--expected-photos` from `tickets show ID --json` (`photo_snapshot`). For a customer with photos use `--expected-cascade` from `customers show ID --json` (`cascade_snapshot`), even when retaining repairs. If anything changes, review again. Deleting a repair removes its photo references. After verifying backups, run `lablord photos-cleanup` during maintenance to remove orphaned files. Never clean up a partially restored store. Reset/reseed is refused while photos are attached. Backups keep deleted photos until rotated under your retention policy.
+Removing a customer link does not erase identifying photos. Before `--yes`, check `photo_count` and the linked repairs. For tickets with photos pass `--expected-photos` from `tickets show ID --json` (`photo_snapshot`). For a customer with photos use `--expected-cascade` from `customers show ID --json` (`cascade_snapshot`), even when retaining repairs. If anything changes, review again. Deleting a repair removes its photo references. After verifying backups, run `lablord photos-cleanup` during maintenance to remove orphaned files. Never clean up a partially restored store. Reset/reseed is refused while photos are attached or files remain in photo storage. Use a fresh directory if in doubt. Backups keep deleted photos until rotated under your retention policy.
 
 ## Backup
 
@@ -169,7 +170,7 @@ Stop LabLord before switching to a restored store or copying `lablord.db`. Copyi
 
 Save open drafts and back up the shop before an upgrade. Stage a complete release rather than replacing templates under a running server. From the checkout, run `bin/lablord auth setup` as the service user against the existing initialized store, then restart under the existing supervisor. Do not initialize an existing shop. For another store use `bin/lablord --data-dir PATH auth setup`. The normal `serve` command has no default password, even for demo data. Only `lablord demo` enables `demo:demo`, in memory, without changing `.operator`. Use the default dedicated demo directory or a fresh `init --demo` store. Both listeners return 503 until configured. Verify `/login` and sign in before resuming work. Existing CLI operations do not require browser credentials.
 
-Use a unique password of 15–256 characters. The owner-only `.operator` file contains the username and salted scrypt hash, not the password. Keep the data directory private. SQL and JSON exports omit credentials; provision a new operator on a fresh restore. A full directory backup contains credentials and must be protected. Run `bin/lablord auth passwd` locally to reset the password. Login hashing needs about 128 MiB of available memory. Five consecutive failures trigger a 30-second cooldown.
+Use a unique passphrase of at least 15 characters. The accepted range is 6–256 characters; short passwords are much easier to guess if the credential file is copied. The owner-only `.operator` file contains the username and salted scrypt hash, not the password. Keep the data directory private. SQL and JSON exports omit credentials; provision a new operator on a fresh restore. A full directory backup contains credentials and must be protected. Run `bin/lablord auth passwd` locally to reset the password. Login hashing needs about 128 MiB of available memory. Five consecutive failures trigger a 30-second cooldown.
 
 Use the user menu to view the profile or log out. There is no idle or absolute timeout. Lock the workstation when unattended. Browser session cookies, logout, server restart, credential replacement and the 64-session limit determine when sign-in is needed. After an interrupted edit, use the sign-in link in a new tab, resume, review and explicitly save again. With JavaScript off, copy pending edits before leaving a form or restarting. No writes are automatically replayed.
 
@@ -193,7 +194,7 @@ Open repair pages check for saved changes when you return to the tab and about e
 
 One process plus one data file. From a checkout:
 
-Install the Debian packages from Quickstart. In a container, keep the checkout and its app-relative `data/` on a persistent mount and run the web server in the foreground under the host's container supervisor. Initialize a new store once, then start the server:
+Set up the virtualenv with `sh bin/setup-venv` from Quickstart. In a container, keep the checkout and its app-relative `data/` on a persistent mount and run the web server in the foreground under the host's container supervisor. Initialize a new store once, then start the server:
 
 ```bash
 bin/lablord init          # new shop only; skip for an existing database
@@ -205,9 +206,9 @@ The default listener is `127.0.0.1:18743` (`DEFAULT_PORT` in `config.py`). Use `
 
 ### Hermes s6 container
 
-For the Hermes container layout with the checkout at `/opt/data/lablord`, run `sh deploy/s6/register` inside the container. It registers `lablord serve` in the unprivileged Hermes s6 tree. For autostart after container restart or recreation, install a host-owned copy of `deploy/s6/register` as an executable, read-only bind mount at `/etc/cont-init.d/03-lablord` in the host's container configuration. The hook runs after the Hermes service directory is prepared and drops privileges before registering the service. Do not mount a hook that the container's `hermes` user can edit. A runtime registration alone is not a boot configuration.
+For the Hermes container layout with the checkout at `/opt/data/lablord`, run `sh bin/setup-venv` once in the checkout, then run `sh deploy/s6/register` inside the container. It registers `lablord serve` in the unprivileged Hermes s6 tree using the checkout's `.venv`. For autostart after container restart or recreation, install a host-owned copy of `deploy/s6/register` as an executable, read-only bind mount at `/etc/cont-init.d/03-lablord` in the host's container configuration. The hook runs after the Hermes service directory is prepared and drops privileges before registering the service. Do not mount a hook that the container's `hermes` user can edit. A runtime registration alone is not a boot configuration.
 
-The LabLord process owns the private browser socket at `/opt/data/lablord/.run/browser.sock`; no separate relay is needed. When upgrading from the two-service relay setup, replace the host-owned hook and recreate the container with a fresh supervisor tree. Do not start the old relay alongside the new listener. If Podman doesn't publish a port, forward to the socket through SSH: `ssh -N -L 127.0.0.1:18743:/HOST_DATA/lablord/.run/browser.sock USER@PODMAN_HOST`. Replace `/HOST_DATA` with the host's bind-mount source for `/opt/data`. On the Podman host, the SSH account must be able to access the owner-only socket. Open `http://127.0.0.1:18743` on the computer running the tunnel. This doesn't expose the web UI on a LAN interface.
+The LabLord process owns the private browser socket at `/opt/data/lablord/.run/browser.sock`; `deploy/s6/browser-relay.py` is legacy only and is not started by the current hook. When upgrading from the two-service relay setup, replace the host-owned hook and recreate the container with a fresh supervisor tree. Do not start the old relay alongside the new listener. If Podman doesn't publish a port, forward to the socket through SSH: `ssh -N -L 127.0.0.1:18743:/HOST_DATA/lablord/.run/browser.sock USER@PODMAN_HOST`. Replace `/HOST_DATA` with the host's bind-mount source for `/opt/data`. On the Podman host, the SSH account must be able to access the owner-only socket. Open `http://127.0.0.1:18743` on the computer running the tunnel. This doesn't expose the web UI on a LAN interface.
 
 ### systemd hosts
 
@@ -219,32 +220,31 @@ bin/lablord service stop
 bin/lablord service start
 ```
 
-Prefer the user service for a checkout that a non-root user can edit. For a system-wide service, the installer runs Python as root even though the generated service runs as a non-root account. Use a root-owned checkout readable by the runtime user (for example `/opt/lablord`), including the launcher, `config.py`, source, and any local `.deps` and symlink targets. No non-root user should be able to modify those files or replace them through an ancestor directory. Run the absolute trusted entrypoint with root's trusted `PATH` and environment; do not use a user-writable launcher, checkout, or dependencies with `sudo`. Keep the writable data directory separate and initialize it as the existing non-root runtime account (here `lablord`):
+Prefer the user service for a checkout that a non-root user can edit. For a system-wide service, the installer runs Python as root even though the generated service runs as a non-root account. Use a root-owned checkout readable by the runtime user (for example `/opt/lablord`), including the launcher, `config.py`, source, and `.venv`; the virtualenv must be executable by the runtime account. No non-root user should be able to modify those files or replace them through an ancestor directory. Run the absolute trusted entrypoint with root's trusted `PATH` and environment; do not use a user-writable launcher, checkout, or dependencies with `sudo`. Keep the writable data directory separate and initialize it as the existing non-root runtime account (here `lablord`):
 
 ```bash
 sudo install -d -o lablord -g lablord -m 700 /srv/lablord
-sudo -u lablord /opt/lablord/bin/lablord --data-dir /srv/lablord init
-sudo -- /usr/bin/python3 -I /opt/lablord/bin/lablord --data-dir /srv/lablord service install --scope system --user lablord
-sudo -- /usr/bin/python3 -I /opt/lablord/bin/lablord service stop --scope system
+sudo -u lablord /opt/lablord/.venv/bin/python -I /opt/lablord/bin/lablord --data-dir /srv/lablord init
+sudo -- /opt/lablord/.venv/bin/python -I /opt/lablord/bin/lablord --data-dir /srv/lablord service install --scope system --user lablord
+sudo -- /opt/lablord/.venv/bin/python -I /opt/lablord/bin/lablord service stop --scope system
 ```
 
 `service install` writes `lablord.service`, starts or restarts it, and waits for LabLord to verify that it can create files in the database directory and bind its web listener. It enables the service only after startup succeeds. On failure it tries to remove a new unit or restore the existing unit and its prior enablement and running state. If rollback is incomplete, check the reported error before retrying. Reinstall an older LabLord-generated unit to adopt the readiness check. The unit records absolute paths. For a custom path or port, use `lablord --data-dir /path/to/data service install --port 9000`; `start` and `stop` use the installed settings. By default the unit goes under `~/.config/systemd/user/` (or `$XDG_CONFIG_HOME/systemd/user/`); system scope uses `/etc/systemd/system/`. A user service runs only while you are logged in; run `loginctl enable-linger $USER` once so it starts at boot and keeps running after logout.
 
-Run `lablord service status --scope user --json` (or `--scope system`) to inspect the installed target, URL and runtime user when detectable. If the target is unknown, check your deployment rather than assuming it uses `data/`. The service does not change ordinary CLI defaults: pass `--data-dir` to CLI commands only if the installed service was configured with a different store. For the private system-wide store above, use `sudo -u lablord /opt/lablord/bin/lablord --data-dir /srv/lablord stats --json` from an authorized account. Do not loosen database permissions to give an agent access.
+Run `lablord service status --scope user --json` (or `--scope system`) to inspect the installed target, URL and runtime user when detectable. If the target is unknown, check your deployment rather than assuming it uses `data/`. The service does not change ordinary CLI defaults: pass `--data-dir` to CLI commands only if the installed service was configured with a different store. For the private system-wide store above, use `sudo -u lablord /opt/lablord/.venv/bin/python -I /opt/lablord/bin/lablord --data-dir /srv/lablord stats --json` from an authorized account. Do not loosen database permissions to give an agent access.
 
-The launcher and generated systemd unit use `/usr/bin/python3`. The CLI needs only the standard library with SQLite 3.35 or later (`UPDATE … RETURNING` for stock changes). The web app uses system-installed Debian packages, or the packages unpacked into `.deps/debian` by `sh bin/setup-debian-deps`. Neither path uses a project venv or pip.
+The launcher re-executes itself with the checkout's `.venv/bin/python`; the generated systemd unit runs that interpreter directly. Dependencies are pinned in `requirements.txt` and installed only into `.venv` by `sh bin/setup-venv`; Python 3.11+ and SQLite 3.35+ (`UPDATE … RETURNING`) are required. Ordinary CLI commands import no third-party modules; the web UI and photo features use Bottle, Jinja2, MarkupSafe and Pillow from the virtualenv.
 
-Stop LabLord before the first dependency refresh that converts a real `.deps/debian` directory to a symlink. After that conversion a running process keeps using its old release; restart it to load the new one.
+When dependencies change, stop LabLord and rerun `sh bin/setup-venv`; a running process keeps already-imported modules. To recreate the environment, remove `.venv` and run the setup script again.
 
 ## Development
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/.deps/debian/usr/lib/python3/dist-packages:$PWD/src" \
-  /usr/bin/python3 -m unittest discover -s tests -v
-/usr/bin/python3 tests/workflow_smoke.py
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" .venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python tests/workflow_smoke.py
 ```
 
-Tests use fresh temp databases, never the shop directory. The workflow smoke test starts a scratch web server and verifies writes made through the CLI. `tests/browser_check.py` is optional and needs an environment that already provides Playwright and Chromium. See `AGENTS.md` for constraints and `skills/lablord/SKILL.md` for the agent operating guide.
+Tests use fresh temp databases, never the shop directory. The workflow smoke test starts a scratch web server and verifies writes made through the CLI. `tests/browser_check.py` is optional and needs `sh bin/setup-venv --dev` plus a Chromium/Chrome executable (`CHROME=...` or on `PATH`); run it with `.venv/bin/python tests/browser_check.py`. See `AGENTS.md` for constraints and `skills/lablord/SKILL.md` for the agent operating guide.
 
 ## License
 

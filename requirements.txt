@@ -1,0 +1,6 @@
+# Runtime dependencies. Versions are pinned for repeatable installs.
+# Python 3.11+ and SQLite 3.35+ are required; bin/setup-venv checks both.
+Bottle==0.13.5
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+Pillow==13.0.0

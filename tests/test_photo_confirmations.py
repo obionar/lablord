@@ -28,7 +28,7 @@ class PhotoConfirmations(unittest.TestCase):
             status = cli.main(["--data-dir", self.root, *args])
         return status, output.getvalue()
 
-    def test_cascade_rejects_replaced_photo(self):
+    def test_cascade_rejects_direct_photo_row_replacement(self):
         _, before = core.customer_cascade_scope(self.con, 1)
         self.con.execute("DELETE FROM ticket_photos")
         self.attach("b")
@@ -62,7 +62,7 @@ class PhotoConfirmations(unittest.TestCase):
         self.assertIsNone(core.get_ticket(self.con, 1)["customer_id"])
         self.assertEqual(core.ticket_photo_scope(self.con, 1)[0], 1)
 
-    def test_photo_intake_redirect(self):
+    def test_ticket_handler_photo_intake_redirect(self):
         from lablord.web import tickets
         result = tickets.act_ticket_create(self.con, None, {"customer": "1", "add_photos": "1"}, False)
         self.assertRegex(result.headers["Location"], r"^/tickets/[0-9]+/photos")

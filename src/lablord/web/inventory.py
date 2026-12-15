@@ -77,7 +77,10 @@ def _with_notice(path, code):
 
 
 def _local_path(value):
-    parsed = urlparse(value or "")
+    try:
+        parsed = urlparse(value or "")
+    except ValueError:
+        return "/"
     if (parsed.scheme or parsed.netloc or "\\" in parsed.path
             or not parsed.path.startswith("/") or parsed.path.startswith("//")):
         return "/"

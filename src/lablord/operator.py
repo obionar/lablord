@@ -37,8 +37,8 @@ def load(root):
 def save(root, name, password, *, reset=False):
     if not name or name != name.strip() or len(name) > 80 or not name.isprintable():
         raise ValueError("enter a printable username of up to 80 characters")
-    if not 15 <= len(password) <= 256:
-        raise ValueError("use a password of 15 to 256 characters")
+    if not 6 <= len(password) <= 256:
+        raise ValueError("use a password of 6 to 256 characters")
     path = Path(root) / FILENAME
     salt = secrets.token_bytes(16)
     record = [name, salt.hex(), derive(password, salt).hex()]
@@ -66,7 +66,7 @@ def configure(root, action):
         name = load(root)[0] if reset else input("Username: ").strip()
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
-            password = getpass.getpass("New password (15–256 characters): ")
+            password = getpass.getpass("New password (6–256 characters): ")
             if password != getpass.getpass("Confirm password: "):
                 raise ValueError("passwords do not match")
     except (EOFError, getpass.GetPassWarning) as exc:

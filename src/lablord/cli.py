@@ -441,8 +441,8 @@ def _serve(args, data_dir):
     except ModuleNotFoundError as exc:
         if exc.name not in {"bottle", "jinja2", "markupsafe"}:
             raise
-        raise RuntimeError(f"{args.cmd} needs Debian web packages: install python3-bottle and python3-jinja2 "
-                           "with apt, or run sh bin/setup-debian-deps as an unprivileged user") from exc
+        raise RuntimeError(f"{args.cmd} is missing project dependency {exc.name}; "
+                           "run sh bin/setup-venv to install the pinned requirements") from exc
     if is_demo and not target.is_file():
         try:
             path = db.initialize(data_dir, populate=seed.import_demo)

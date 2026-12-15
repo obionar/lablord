@@ -1,0 +1,95 @@
+#!/bin/sh
+# Create or update the project virtualenv with pinned dependencies.
+set -eu
+
+app=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." && pwd)
+venv=$app/.venv
+python=${PYTHON:-python3}
+dev=0
+
+for arg in "$@"; do
+    case "$arg" in
+        --dev) dev=1 ;;
+        -h|--help)
+            printf '%s\n' 'usage: sh bin/setup-venv [--dev]'
+            exit 0
+            ;;
+        *)
+            printf '%s\n' "error: unknown option: $arg" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if ! command -v "$python" >/dev/null 2>&1; then
+    printf '%s\n' "error: $python not found; install Python 3.11 or newer first" >&2
+    exit 1
+fi
+
+if ! "$python" - <<'PY'
+import sqlite3
+import sys
+
+if sys.version_info < (3, 11):
+    raise SystemExit(f"Python 3.11+ is required (found {sys.version.split()[0]})")
+if sqlite3.sqlite_version_info < (3, 35, 0):
+    raise SystemExit(f"SQLite 3.35+ is required (found {sqlite3.sqlite_version})")
+PY
+then
+    printf '%s\n' "error: Python 3.11+ with SQLite 3.35+ is required" >&2
+    exit 1
+fi
+
+if [ ! -x "$venv/bin/python" ]; then
+    printf '%s\n' "Creating $venv"
+    if ! "$python" -m venv "$venv"; then
+        printf '%s\n' "error: could not create $venv; on Debian/Ubuntu install python3-venv first" >&2
+        exit 1
+    fi
+fi
+
+if ! "$venv/bin/python" -I - "$venv" <<'PY'
+import sqlite3
+import sys
+from pathlib import Path
+
+prefix = Path(sys.prefix).resolve()
+if prefix != Path(sys.argv[1]).resolve() or prefix == Path(sys.base_prefix).resolve():
+    raise SystemExit(f"Not the project virtualenv: Python prefix is {prefix}")
+
+if sys.version_info < (3, 11):
+    raise SystemExit(f"Python 3.11+ is required (found {sys.version.split()[0]})")
+if sqlite3.sqlite_version_info < (3, 35, 0):
+    raise SystemExit(f"SQLite 3.35+ is required (found {sqlite3.sqlite_version})")
+PY
+then
+    printf '%s\n' "error: $venv has an incompatible Python/SQLite; remove it and rerun setup-venv" >&2
+    exit 1
+fi
+
+PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 \
+    "$venv/bin/python" -I -m pip install --no-input -r "$app/requirements.txt"
+if [ "$dev" -eq 1 ]; then
+    PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 \
+        "$venv/bin/python" -I -m pip install --no-input -r "$app/requirements-dev.txt"
+fi
+
+"$venv/bin/python" - "$app" "$dev" <<'PY'
+import importlib.metadata as metadata
+import sqlite3
+import sys
+from pathlib import Path
+
+app = Path(sys.argv[1])
+dev = sys.argv[2] == "1"
+names = ["Bottle", "Jinja2", "MarkupSafe", "Pillow"]
+if dev:
+    names += ["playwright", "greenlet"]
+try:
+    versions = [f"{name} {metadata.version(name)}" for name in names]
+except metadata.PackageNotFoundError as exc:
+    raise SystemExit(f"dependency verification failed: {exc}") from exc
+print(f"LabLord virtualenv ready: Python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}")
+print(", ".join(versions))
+print(f"Run: {app / 'bin' / 'lablord'} --help")
+PY

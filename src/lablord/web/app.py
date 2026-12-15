@@ -40,7 +40,10 @@ def check_request(method, host, origin, sec_fetch_site):
         if sec_fetch_site == "cross-site":
             return "cross-site request blocked"
         if origin:
-            parsed = urlparse(origin)
+            try:
+                parsed = urlparse(origin)
+            except ValueError:
+                return "invalid origin"
             if parsed.hostname not in LOOPBACK or parsed.netloc.lower() != host:
                 return "cross-origin request blocked"
     return None
@@ -106,6 +109,12 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
         bottle.response.set_header("Referrer-Policy", "same-origin")
         bottle.response.set_header("X-Frame-Options", "DENY")
         bottle.response.set_header("Content-Security-Policy", "frame-ancestors 'none'")
+
+    @app.error(500)
+    def internal_error(error):
+        # Bottle replaces the response after after_request on uncaught errors.
+        security_headers()
+        return "Internal server error."
 
     @app.error(400)
     def bad_request(error):

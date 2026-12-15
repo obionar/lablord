@@ -41,6 +41,10 @@ def _app_dir():
     return Path(__file__).resolve().parents[2]
 
 
+def _venv_python():
+    return _app_dir() / ".venv" / "bin" / "python"
+
+
 def _unit_path(scope):
     if scope == "system":
         return Path("/etc/systemd/system") / UNIT_NAME
@@ -71,7 +75,7 @@ def render_unit(data_dir, port=8000, scope="user", user=None):
     if scope == "system":
         lines.append(f"User={user}")
     lines += [
-        f"ExecStart={_quote('/usr/bin/python3')} {_quote(app_dir / 'bin' / 'lablord')} "
+        f"ExecStart={_quote(_venv_python())} {_quote(app_dir / 'bin' / 'lablord')} "
         f"--data-dir {_quote(Path(data_dir).resolve())} serve --port {port}",
         "Environment=PYTHONUNBUFFERED=1",
         "Restart=on-failure",
@@ -131,6 +135,9 @@ def install(data_dir, port=8000, scope="user", user=None):
     database = data_dir / db.FILENAME
     if not database.is_file():
         raise ServiceError(f"no initialized database at {database}; run lablord init first")
+    venv_python = _venv_python()
+    if not venv_python.is_file() or not os.access(venv_python, os.X_OK):
+        raise ServiceError(f"project virtualenv is missing at {venv_python}; run sh bin/setup-venv first")
     if user is not None and scope != "system":
         raise ServiceError("--user requires --scope system")
     if scope == "system":

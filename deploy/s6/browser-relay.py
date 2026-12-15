@@ -1,4 +1,4 @@
-"""Private host-to-container bridge; the web server remains on loopback."""
+"""Legacy bridge only. Do not start with the built-in Unix listener; see README."""
 import asyncio
 import os
 import runpy

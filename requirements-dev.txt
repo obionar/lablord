@@ -1,0 +1,5 @@
+-r requirements.txt
+
+# Optional browser acceptance tests. Chromium/Chrome is still required.
+playwright==1.66.0
+greenlet==3.5.6

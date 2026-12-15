@@ -14,6 +14,11 @@ fi
     exit 1
 }
 
+[ -x /opt/data/lablord/.venv/bin/python ] || {
+    printf '%s\n' "LabLord: run sh /opt/data/lablord/bin/setup-venv in the checkout first" >&2
+    exit 1
+}
+
 register() (
     service=$scan/$1
     staged=$(mktemp -d "$scan/.lablord.XXXXXXXX")
@@ -30,7 +35,7 @@ register() (
     fi
 )
 
-register lablord 'exec /opt/data/lablord/bin/lablord serve --unix-socket /opt/data/lablord/.run/browser.sock'
+register lablord 'exec /opt/data/lablord/.venv/bin/python -I /opt/data/lablord/bin/lablord serve --unix-socket /opt/data/lablord/.run/browser.sock'
 
 # During container boot the scan starts after the init hooks return.
 if [ -p "$scan/.s6-svscan/control" ]; then

@@ -190,6 +190,20 @@ def _migrate_ids(con):
             con.execute(index)
 
 
+def _ensure_stock_bounds(con):
+    # Additive v5 guards keep old snapshots usable without rebuilding linked tables.
+    count = con.execute("SELECT count(*) FROM sqlite_master WHERE type='trigger' "
+                        "AND name IN ('stock_insert_range', 'stock_update_range')").fetchone()[0]
+    if count == 2:
+        return
+    with transaction(con):
+        for action in ("INSERT", "UPDATE"):
+            con.execute(
+                f"CREATE TRIGGER IF NOT EXISTS stock_{action.lower()}_range BEFORE {action} ON components "
+                "WHEN typeof(NEW.quantity) != 'integer' OR NEW.quantity NOT BETWEEN 0 AND 1000000000 "
+                "BEGIN SELECT RAISE(ABORT, 'invalid stock quantity'); END")
+
+
 def connect(data_dir, *, create=True):
     data_dir = Path(data_dir)
     db_path = data_dir / FILENAME
@@ -211,6 +225,8 @@ def connect(data_dir, *, create=True):
             con.execute("BEGIN IMMEDIATE")
             version = con.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
+                if not create:
+                    raise RuntimeError("Refusing uninitialized database. Check the path or restore a backup.")
                 _run_script(con, SCHEMA)
             elif version == 1:
                 _run_script(con, MIGRATE_1_TO_2)
@@ -226,6 +242,7 @@ def connect(data_dir, *, create=True):
                 if con.execute("PRAGMA foreign_key_check").fetchone():
                     raise RuntimeError("foreign key check failed after migration")
             con.commit()
+        _ensure_stock_bounds(con)
         # Migration rebuilds tables with foreign keys disabled; enforce them for all normal operations.
         con.execute("PRAGMA foreign_keys=ON")
     except BaseException:
@@ -234,11 +251,28 @@ def connect(data_dir, *, create=True):
     return con
 
 
+def renew_generation(con):
+    con.execute("DROP VIEW IF EXISTS store_identity")
+    # SQLite view definitions cannot bind parameters; only embed a generated UUID.
+    con.execute(f"CREATE VIEW store_identity AS SELECT '{uuid4().hex}' AS generation")
+
+
 def store_generation(con):
     # Existing stores need no migration or metadata write on open.
     if con.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='store_identity'").fetchone():
         return con.execute("SELECT generation FROM store_identity").fetchone()[0]
     return None
+
+
+def has_photo_files(data_dir):
+    """Treat unknown entries and symlinks as private data, never follow them."""
+    root = Path(data_dir) / "photos"
+    if root.is_symlink():
+        return True
+    if not root.exists():
+        return False
+    return any(item.is_symlink() or not item.is_dir() or any(item.iterdir())
+               for item in root.iterdir())
 
 
 def initialize(data_dir, populate=None, overwrite=False):
@@ -250,10 +284,12 @@ def initialize(data_dir, populate=None, overwrite=False):
     if not overwrite and (target.exists() or target.is_symlink()):
         raise FileExistsError(exists)
 
+    if has_photo_files(data_dir):
+        raise RuntimeError("Cannot initialize over retained repair photos. Use a fresh directory.")
     with tempfile.TemporaryDirectory(dir=data_dir, prefix=".lablord-init-") as tmp:
         con = connect(tmp)
         try:
-            con.execute(f"CREATE VIEW store_identity AS SELECT '{uuid4().hex}' AS generation")
+            renew_generation(con)
             if populate is not None:
                 populate(con)
             if con.execute("PRAGMA foreign_key_check").fetchone():
@@ -269,7 +305,8 @@ def initialize(data_dir, populate=None, overwrite=False):
                 # Inspect without migrating the database being replaced.
                 with closing(sqlite3.connect(target.resolve().as_uri() + "?mode=rw", uri=True)) as old:
                     old.execute("BEGIN IMMEDIATE")
-                    if (old.execute("SELECT 1 FROM sqlite_master WHERE name='ticket_photos'").fetchone()
+                    if has_photo_files(data_dir) or (
+                            old.execute("SELECT 1 FROM sqlite_master WHERE name='ticket_photos'").fetchone()
                             and old.execute("SELECT 1 FROM ticket_photos LIMIT 1").fetchone()):
                         raise RuntimeError("Cannot reset a database with repair photos. Use a fresh directory.")
                     os.replace(staged, target)

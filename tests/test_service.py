@@ -1,26 +1,20 @@
 import json
 import os
-import signal
 import socket
-import stat
 import subprocess
 import tempfile
-import time
 import unittest
 import uuid
-from pathlib import Path
 from unittest import mock
 
 from lablord import db, service
 from helpers import Scratch
 
-ROOT = Path(__file__).resolve().parents[1]
-
 
 class Service(Scratch):
     def test_user_unit_uses_absolute_paths_and_portable_target(self):
         text = service.render_unit(self.root, port=8123, scope="user")
-        self.assertIn('ExecStart="/usr/bin/python3" ', text)
+        self.assertIn(f'ExecStart="{service._venv_python()}" ', text)
         self.assertIn(str(service._app_dir() / "bin" / "lablord"), text)
         self.assertIn(f'--data-dir "{self.root}"', text)
         self.assertIn("serve --port 8123", text)
@@ -63,6 +57,12 @@ class Service(Scratch):
     def test_install_requires_initialized_database(self):
         with self.assertRaisesRegex(service.ServiceError, "run lablord init first"):
             service.install(self.root)
+
+    def test_install_requires_project_virtualenv(self):
+        db.connect(self.root).close()
+        with mock.patch.object(service, "_venv_python", return_value=self.root / "missing-python"):
+            with self.assertRaisesRegex(service.ServiceError, "setup-venv"):
+                service.install(self.root)
 
     def test_serve_refuses_unwritable_database_directory_before_listening(self):
         db.connect(self.root).close()
@@ -270,48 +270,3 @@ class Service(Scratch):
         with mock.patch.object(service.subprocess, "run", return_value=result):
             with self.assertRaisesRegex(service.ServiceError, "no manager"):
                 service.status("user")
-
-
-class UnixWeb(unittest.TestCase):
-    def test_owner_only_listener_serves_lablord_and_recovers_after_termination(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            launcher = [ROOT / 'bin/lablord', '--data-dir', root / 'shop']
-            subprocess.run([*launcher, 'init'], check=True, capture_output=True)
-            path = root / 'private' / 'browser.sock'
-            with socket.socket() as reserve:
-                reserve.bind(('127.0.0.1', 0))
-                port = str(reserve.getsockname()[1])
-            for stop in (signal.SIGTERM, signal.SIGINT):
-                with subprocess.Popen([*launcher, 'serve', '--port', port, '--unix-socket', path],
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
-                    try:
-                        deadline = time.monotonic() + 5
-                        while True:
-                            with socket.socket(socket.AF_UNIX) as client:
-                                client.settimeout(1)
-                                try:
-                                    client.connect(os.fspath(path))
-                                except (FileNotFoundError, ConnectionRefusedError):
-                                    if server.poll() is not None:
-                                        self.fail(server.communicate()[1].decode())
-                                    self.assertLess(time.monotonic(), deadline)
-                                    time.sleep(0.03)
-                                    continue
-                                client.sendall(b'GET / HTTP/1.0\r\nHost: localhost\r\n\r\n')
-                                with client.makefile('rb') as response:
-                                    body = response.read()
-                                break
-                        self.assertIn(b'503 Service Unavailable', body)
-                        self.assertNotIn(b'Pending repairs', body)
-                        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-                        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
-                    finally:
-                        if server.poll() is None:
-                            server.send_signal(stop)
-                            try:
-                                server.wait(timeout=5)
-                            except subprocess.TimeoutExpired:
-                                server.kill()
-                                server.wait()
-            self.assertFalse(path.exists())

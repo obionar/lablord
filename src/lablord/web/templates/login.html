@@ -2,9 +2,9 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-<title>Sign in · LabLord</title><link rel="stylesheet" href="/static/style.css"></head>
+<title>Sign in · {{ shop_name }}</title><link rel="stylesheet" href="/static/style.css"></head>
 <body><main class="ms-wrap ms-main login">
-<section class="ms-panel"><div class="ms-panel__header"><h1>LabLord · Sign in</h1></div>
+<section class="ms-panel"><div class="ms-panel__header"><h1>{{ shop_name }} · Sign in</h1></div>
 <form method="post" action="/login" class="ms-form ms-panel__body">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 {% if demo %}<p>Demo login: <strong>demo:demo</strong>. Use synthetic data only.</p>{% endif %}

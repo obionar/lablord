@@ -114,6 +114,19 @@ class Auth(Scratch):
             self.command("auth", "passwd")
         self.assertEqual(self.client.get("/session")[0], 401)
 
+    def test_password_length_bounds(self):
+        path = self.root / operator.FILENAME
+        for length, accepted in ((5, False), (6, True), (257, False)):
+            path.unlink(missing_ok=True)
+            with self.subTest(length=length):
+                if accepted:
+                    operator.save(self.root, "desk", "x" * length)
+                    self.assertTrue(path.is_file())
+                else:
+                    with self.assertRaises(ValueError):
+                        operator.save(self.root, "desk", "x" * length)
+                    self.assertFalse(path.exists())
+
     def test_no_js_submission_and_login_cookie(self):
         c = Client(self.app, self.root)
         c.csrf = ""
