@@ -63,6 +63,9 @@ def path_for(con, row, kind="original"):
         raise NotFound("Photo file missing.")
     with path_for(con, row).open("rb") as source, _decode(source.read(MAX_BYTES + 1)) as image:
         from PIL import ImageOps
+        if image.mode == "I;16":
+            # Pillow cannot reduce 16-bit PNGs directly. Scale first: convert alone clips midtones to white.
+            image = image.point(lambda value: value / 257 + 0.5).convert("L")
         image.thumbnail((_SIZES[kind], _SIZES[kind]))
         preview = ImageOps.exif_transpose(image).convert("RGB")
         preview.info.clear()

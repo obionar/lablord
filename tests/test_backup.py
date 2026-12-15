@@ -86,6 +86,30 @@ class Backup(Scratch):
             sql = "SELECT * FROM ticket_photos"
             self.assertEqual(restored.execute(sql).fetchall(), self.con.execute(sql).fetchall())
 
+    def test_restore_rebuilds_renditions_of_16_bit_grayscale_png(self):
+        from PIL import Image
+
+        image = Image.new("I;16", (1920, 1080), 16384)
+        image.paste(Image.new("I;16", (960, 1080), 49152), (960, 0))
+        stream = io.BytesIO()
+        image.save(stream, "PNG")
+        stream.seek(0)
+        row = photos.add_photo(self.con, 1, stream, "intake", "Grayscale")
+        other = core.get_ticket(self.con, 2)
+
+        backup.create(self.con, self.archive)
+        backup.restore(self.archive, self.target)
+        with closing(db.connect(self.target, create=False)) as restored:
+            self.assertEqual(core.get_ticket(restored, 2), other)
+            self.assertEqual(photos.get_photo(restored, 1, row["id"]), row)
+            self.assertEqual(photos.path_for(restored, row).read_bytes(), stream.getvalue())
+        for kind, size in (("thumb", (320, 180)), ("preview", (1600, 900))):
+            with Image.open(self.target / "photos" / kind / row["storage_key"]) as rendition:
+                self.assertEqual((rendition.format, rendition.size), ("JPEG", size))
+                levels = rendition.convert("L").tobytes()
+                self.assertAlmostEqual(levels[0], 64, delta=2)
+                self.assertAlmostEqual(levels[-1], 191, delta=2)
+
     def test_restore_rejects_bad_files(self):
         photo = self.original()
         backup.create(self.con, self.archive)
