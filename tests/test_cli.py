@@ -1,4 +1,5 @@
 import io
+from contextlib import chdir
 from unittest import mock
 
 from lablord import cli, core, db, inventory
@@ -6,6 +7,24 @@ from helpers import Scratch, Seeded
 
 
 class Cli(Scratch):
+    def test_blank_data_dir_cannot_select_or_reset_a_store(self):
+        alternate = self.root / " alternate "
+        self.assertEqual(self.run_cli("init")[0], 0)
+        self.assertEqual(self.run_cli("customers", "add", "--name", "Keep me")[0], 0)
+        self.assertEqual(self.run_cli("--data-dir", str(alternate), "init")[0], 0)
+        paths = [store / db.FILENAME for store in (self.live, alternate)]
+        before = [path.read_bytes() for path in paths]
+
+        with chdir(self.root):
+            for option in (("--data-dir", ""), ("--data-dir=",), ("--data-dir", " \t")):
+                for command in (("customers", "add", "--name", "Wrong shop"), ("init", "--force", "--yes")):
+                    with self.subTest(option=option, command=command):
+                        with self.assertRaises(SystemExit) as error:
+                            self.run_cli(*option, *command)
+                        self.assertEqual(error.exception.code, 2)
+        self.assertEqual(set(self.root.iterdir()), {self.live, alternate})
+        self.assertEqual([path.read_bytes() for path in paths], before)
+
     def test_missing_store_is_not_created_by_stats(self):
         self.command("stats", "--json", status=1)
         self.assertFalse((self.root / db.FILENAME).exists())

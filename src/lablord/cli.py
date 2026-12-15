@@ -79,6 +79,12 @@ def _confirm(label, args, action="Delete"):
     return False
 
 
+def _data_dir(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("path must not be blank")
+    return value
+
+
 def _port(value):
     try:
         port = int(value)
@@ -121,7 +127,7 @@ def _build_parser():
     from config import DEFAULT_PORT
 
     parser = argparse.ArgumentParser(prog="lablord", description="LabLord — repair-shop manager with parts inventory.")
-    parser.add_argument("--data-dir", metavar="PATH", help="override the app's data/ or demo/ directory")
+    parser.add_argument("--data-dir", type=_data_dir, metavar="PATH", help="override the app's data/ or demo/ directory")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("auth", help="local browser credentials").add_argument("action", choices=("setup", "passwd"))
@@ -530,9 +536,11 @@ def main(argv=None, default_data_dir=None, default_demo_data_dir=None):
             return 0
         is_demo = args.cmd == "demo" or (args.cmd == "init" and args.demo)
         is_seed = args.cmd == "seed"
-        if is_seed and not args.data_dir:
-            raise ValueError("seed requires an explicit scratch --data-dir")
-        selected = args.data_dir or (default_demo_data_dir if is_demo else default_data_dir)
+        selected = args.data_dir
+        if selected is None:
+            if is_seed:
+                raise ValueError("seed requires an explicit scratch --data-dir")
+            selected = default_demo_data_dir if is_demo else default_data_dir
         if selected is None:
             raise ValueError("no data directory (pass --data-dir)")
         data_dir = Path(selected).resolve()
