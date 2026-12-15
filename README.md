@@ -246,6 +246,19 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" .venv/bin/python -m unittest dis
 
 Tests use fresh temp databases, never the shop directory. The workflow smoke test starts a scratch web server and verifies writes made through the CLI. `tests/browser_check.py` is optional and needs `sh bin/setup-venv --dev` plus a Chromium/Chrome executable (`CHROME=...` or on `PATH`); run it with `.venv/bin/python tests/browser_check.py`. See `AGENTS.md` for constraints and `skills/lablord/SKILL.md` for the agent operating guide.
 
+## RepairFlow conversion (offline)
+
+Use consistent SQLite snapshots, not a running database copied without its WAL. Supply one legacy `tickets` database, one single-shop `repairs` database, or both. Run from the checkout:
+
+```bash
+PYTHONPATH=src .venv/bin/python -m lablord.repairflow old.db newer.db
+# Repeat with --output /private/new-directory to keep the converted store.
+```
+
+The default preview is disposable. The output directory must not exist. Keep it outside source control and sync folders. This does not merge into a running shop or provision an operator. Review the result with `bin/lablord --data-dir /private/new-directory stats` before any cutover.
+
+IDs are local to each source; old IDs remain in notes and reports. Same-name customers stay separate. Deleted customers are skipped; dangling links abort conversion. Legacy work/contact history goes into reports; legacy quotes or transactions require manual reconciliation. For the newer format, diagnosis plus labour becomes repair price; parts use selling price. Closed free/waived work is settled at zero, with original figures in the report. Shipped and delivered count as picked up. Only completed repairs marked repaired get the repaired flag. Partial payments and photos require separate handling. Parts and payments are report details, not inventory or a ledger. No accounts, tokens or audit tables are imported.
+
 ## License
 
 MIT — see LICENSE.
