@@ -1,5 +1,5 @@
 <div id="repair-meta" class="ms-subbar" {% if partial and notice_section != "details" %}hx-swap-oob="true"{% endif %}>
-<input type="hidden" name="customer_version" value="{{ customer_version }}">
+<input type="hidden" name="customer_version" value="{{ customer_version|default(ticket.customer_id or '') }}">
 <span>{% if customer %}Customer: <a href="/customers/{{ customer.id }}">{{ customer.name }}</a>{% else %}No customer on record{% endif %}</span>
 <span class="ms-subbar__meta">Updated <time datetime="{{ ticket.updated_at|replace(' ', 'T') }}Z" title="{{ ticket.updated_at }} UTC" data-local-time>{{ ticket.updated_at[:16] }} UTC</time></span>
 </div>
