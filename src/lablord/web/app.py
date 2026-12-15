@@ -1,4 +1,4 @@
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 from urllib.parse import urlparse
 from socketserver import ThreadingMixIn
@@ -54,10 +54,17 @@ def make_env(shop_name="LabLord"):
 
 
 def page_dashboard(con, render):
-    return Result(200, render("dashboard.html", stats=core.stats(con),
-                              open_repairs=core.list_tickets(con, status="open", limit=5),
-                              awaiting_pickup=core.list_tickets(con, status="closed", picked_up=0, limit=5),
-                              picked_up_unpaid=core.list_tickets(con, picked_up=1, paid=0, limit=5)))
+    with db.transaction(con, immediate=False):
+        stats = core.stats(con)
+        queues = [
+            ("Open repairs", stats["pending_repairs"], "/tickets/?status=open",
+             core.list_tickets(con, status="open", limit=5)),
+            ("Awaiting pickup", stats["awaiting_pickup"], "/tickets/?status=closed&picked=no",
+             core.list_tickets(con, status="closed", picked_up=0, limit=5)),
+            ("Picked up unpaid", stats["pending_payments"], "/tickets/?picked=yes&paid=no",
+             core.list_tickets(con, picked_up=1, paid=0, limit=5)),
+        ]
+    return Result(200, render("dashboard.html", stats=stats, queues=queues))
 
 
 def create_app(data_dir, shop_name="LabLord", *, demo=False):
@@ -68,58 +75,17 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
     env.globals["delete_session"] = delete_session
 
     def render(name, **kw):
-        if "active" not in kw:
-            try:
-                p = bottle.request.path
-                kw["active"] = "dashboard" if p == "/" else \
-                    "customers" if p.startswith("/customers") else \
-                    "tickets" if p.startswith("/tickets") else \
-                    "parts" if p.startswith("/parts") else \
-                    "categories" if p.startswith("/categories") else \
-                    "locations" if p.startswith("/locations") else ""
-            except RuntimeError:
-                kw["active"] = ""
+        kw.setdefault("active", bottle.request.path.split("/", 2)[1] or "dashboard")
         return env.get_template(name).render(csrf=bottle.request.environ.get("lablord.csrf", ""), **kw)
 
-    @contextmanager
     def conn():
-        c = db.connect(data_dir, create=False)
-        try:
-            yield c
-        finally:
-            c.close()
-
-    def htmx():
-        return bottle.request.headers.get("HX-Request") == "true"
+        return closing(db.connect(data_dir, create=False))
 
     def apply(result):
         bottle.response.status = result.status
         for k, v in result.headers.items():
             bottle.response.set_header(k, v)
         return result.body
-
-    def handle(fn, *a, **k):
-        try:
-            return apply(fn(*a, **k))
-        except NotFound as e:
-            bottle.response.status = 404
-            return render("404.html", message=str(e))
-        except inventory.ValidationError as e:
-            bottle.response.status = 400
-            return render("404.html", heading="Bad request", message=str(e))
-        except OverflowError:
-            bottle.response.status = 404
-            return render("404.html", message="record")
-
-    def handle_delete(c, data, fn, *args):
-        # The generation is immutable for this open connection; reset publishes a different file.
-        if data.get("delete_generation") != f"{delete_session}:{db.store_generation(c) or ''}":
-            message = "Confirmation is out of date. Reload and review the current record before deleting."
-            if htmx():
-                return apply(Result(200, render("_notice_oob.html", notice=_notice("error", message)),
-                                    {"HX-Reswap": "none"}))
-            return apply(Result(409, render("404.html", heading="Delete not confirmed", message=message)))
-        return handle(fn, *args)
 
     from .auth import Operator
     operator = Operator(data_dir, app, render, demo=demo)
@@ -163,162 +129,87 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
         except UnicodeDecodeError:
             bottle.abort(400, "Invalid character encoding.")
 
-    def form():
-        return {k: v for k, v in _decode(bottle.request.forms).items() if k != "_csrf"}
-
     def query():
         return _decode(bottle.request.query)
 
-    @app.get("/")
-    def dashboard():
-        with conn() as c:
-            return handle(page_dashboard, c, render)
+    def live_search(area):
+        headers = bottle.request.headers
+        return headers.get("HX-Request") == "true" and headers.get("HX-Target") == f"{area}-results"
 
-    @app.get("/customers/")
-    def customers():
-        with conn() as c:
-            return handle(customers_from_query, c, render, query())
+    def stale_delete(htmx):
+        message = "Confirmation is out of date. Reload and review the current record before deleting."
+        if htmx:
+            return Result(200, render("_notice_oob.html", notice=_notice("error", message)), {"HX-Reswap": "none"})
+        return Result(409, render("404.html", heading="Delete not confirmed", message=message))
 
-    @app.get("/customers/new")
-    def customer_new():
-        with conn() as c:
-            return handle(page_customer_new, c, render)
+    def route(path, handler, *, post=False, delete=False):
+        @app.route(path, method="POST" if post or delete else "GET")
+        def dispatch(**params):
+            if post or delete:
+                form = dict(_decode(bottle.request.forms))
+                form.pop("_csrf", None)
+                params.update(form=form, htmx=bottle.request.headers.get("HX-Request") == "true")
+            try:
+                with conn() as c:
+                    # Check the same open database that will perform the delete.
+                    if delete and form.get("delete_generation") != f"{delete_session}:{db.store_generation(c) or ''}":
+                        return apply(stale_delete(params["htmx"]))
+                    return apply(handler(c, render, **params))
+            except (NotFound, inventory.NotFound, OverflowError) as e:
+                bottle.response.status = 404
+                return render("404.html", message="record" if isinstance(e, OverflowError) else str(e))
+            except inventory.ValidationError as e:
+                bottle.abort(400, str(e))
 
-    @app.get("/customers/<cid:int>")
-    def customer(cid):
+    def customer(c, render, cid):
         notice = _notice("success", "Saved.") if query().get("saved") else None
-        with conn() as c:
-            return handle(page_customer, c, render, cid, notice)
+        return page_customer(c, render, cid, notice)
 
-    @app.post("/customers/new")
-    def customer_create():
-        with conn() as c:
-            return handle(act_customer_create, c, render, form(), htmx())
+    def customer_delete(c, render, cid, form, htmx):
+        return act_customer_delete(c, render, cid, form.get("cascade") == "1", htmx, form.get("cascade_snapshot", ""))
 
-    @app.post("/customers/<cid:int>")
-    def customer_save(cid):
-        with conn() as c:
-            return handle(act_customer_save, c, render, cid, form(), htmx())
-
-    @app.post("/customers/<cid:int>/delete")
-    def customer_delete(cid):
-        data = form()
-        with conn() as c:
-            return handle_delete(c, data, act_customer_delete, c, render, cid, data.get("cascade") == "1", htmx(),
-                                 data.get("cascade_snapshot", ""))
-
-    @app.get("/tickets/")
-    def tickets():
-        with conn() as c:
-            return handle(tickets_from_query, c, render, query())
-
-    @app.get("/tickets/new")
-    def ticket_new():
-        cid = _int_or_none(query().get("customer"))
-        with conn() as c:
-            return handle(page_ticket_new, c, render, cid)
-
-    @app.get("/tickets/<tid:int>")
-    def ticket(tid):
+    def ticket(c, render, tid):
         q = query()
         notice = _notice("success", "Saved.") if q.get("saved") else None
-        with conn() as c:
-            return handle(page_ticket, c, render, tid, notice, q.get("back"))
+        return page_ticket(c, render, tid, notice, q.get("back"))
 
-    @app.get("/tickets/<tid:int>/version")
-    def ticket_version_route(tid):
-        with conn() as c:
-            return handle(ticket_version, c, tid)
-
-    @app.post("/tickets/new")
-    def ticket_create():
-        with conn() as c:
-            return handle(act_ticket_create, c, render, form(), htmx())
-
-    @app.post("/tickets/<tid:int>")
-    def ticket_save(tid):
-        with conn() as c:
-            return handle(save_ticket, c, render, tid, form(), htmx())
-
-    @app.post("/tickets/<tid:int>/delete")
-    def ticket_delete(tid):
-        data = form()
-        with conn() as c:
-            return handle_delete(c, data, act_ticket_delete, c, render, tid, data, htmx())
-
-    # --- inventory routes (handlers in web/inventory.py) --------------------
-
-    @app.get("/parts/")
-    def parts():
-        with conn() as c:
-            return handle(inv.parts_from_query, c, render, query())
-
-    @app.get("/parts/new")
-    def part_new():
+    def part_new(c, render):
         q = query()
         category = inv._ref(q.get("category"))
         location = inv._ref(q.get("location"))
-        with conn() as c:
-            return handle(inv.page_part_new, c, render, "" if category == "none" else category,
-                          "" if location == "none" else location)
+        return inv.page_part_new(c, render, "" if category == "none" else category, "" if location == "none" else location)
 
-    @app.post("/parts/new")
-    def part_create():
-        with conn() as c:
-            return handle(inv.act_part_create, c, render, form(), htmx())
+    route("/", page_dashboard)
+    route("/customers/", lambda c, r: customers_from_query(c, r, query(), live_search("customers")))
+    route("/customers/new", page_customer_new)
+    route("/customers/<cid:int>", customer)
+    route("/customers/new", act_customer_create, post=True)
+    route("/customers/<cid:int>", act_customer_save, post=True)
+    route("/customers/<cid:int>/delete", customer_delete, delete=True)
 
-    @app.get("/parts/<pid:int>")
-    def part(pid):
-        with conn() as c:
-            return handle(inv.page_part, c, render, pid, inv.notice_for(query()))
+    route("/tickets/", lambda c, r: tickets_from_query(c, r, query(), live_search("tickets")))
+    route("/tickets/new", lambda c, r: page_ticket_new(c, r, _int_or_none(query().get("customer"))))
+    route("/tickets/<tid:int>", ticket)
+    route("/tickets/<tid:int>/version", lambda c, r, tid: ticket_version(c, tid))
+    route("/tickets/new", act_ticket_create, post=True)
+    route("/tickets/<tid:int>", save_ticket, post=True)
+    route("/tickets/<tid:int>/delete", act_ticket_delete, delete=True)
 
-    @app.post("/parts/<pid:int>")
-    def part_save(pid):
-        with conn() as c:
-            return handle(inv.act_part_save, c, render, pid, form(), htmx())
-
-    @app.post("/parts/<pid:int>/adjust")
-    def part_adjust(pid):
-        with conn() as c:
-            return handle(inv.act_part_adjust, c, render, pid, form(), htmx())
-
-    @app.post("/parts/<pid:int>/delete")
-    def part_delete(pid):
-        with conn() as c:
-            return handle_delete(c, form(), inv.act_part_delete, c, render, pid, htmx())
+    route("/parts/", lambda c, r: inv.parts_from_query(c, r, query(), live_search("parts")))
+    route("/parts/new", part_new)
+    route("/parts/<pid:int>", lambda c, r, pid: inv.page_part(c, r, pid, inv.notice_for(query())))
+    route("/parts/new", inv.act_part_create, post=True)
+    route("/parts/<pid:int>", inv.act_part_save, post=True)
+    route("/parts/<pid:int>/adjust", inv.act_part_adjust, post=True)
+    route("/parts/<pid:int>/delete", inv.act_part_delete, delete=True)
 
     named = "/<kind:re:" + "|".join(inv.NAMED) + ">/"
-
-    @app.get(named)
-    def named_list(kind):
-        with conn() as c:
-            return handle(inv.page_named_list, kind, c, render, inv.notice_for(query()))
-
-    @app.get(named + "new")
-    def named_new(kind):
-        with conn() as c:
-            return handle(inv.page_named_new, kind, c, render)
-
-    @app.post(named + "new")
-    def named_create(kind):
-        with conn() as c:
-            return handle(inv.act_named_create, kind, c, render, form(), htmx())
-
-    @app.get(named + "<rid:int>")
-    def named_detail(kind, rid):
-        with conn() as c:
-            return handle(inv.page_named, kind, c, render, rid, inv.notice_for(query()))
-
-    @app.post(named + "<rid:int>")
-    def named_save(kind, rid):
-        with conn() as c:
-            return handle(inv.act_named_save, kind, c, render, rid, form(), htmx())
-
-    @app.post(named + "<rid:int>/delete")
-    def named_delete(kind, rid):
-        data = form()
-        with conn() as c:
-            return handle_delete(c, data, inv.act_named_delete, kind, c, render, rid, data, htmx())
+    route(named, lambda c, r, kind: inv.page_named_list(c, r, kind, inv.notice_for(query())))
+    route(named + "new", inv.page_named_new)
+    route(named + "<rid:int>", lambda c, r, kind, rid: inv.page_named(c, r, kind, rid, inv.notice_for(query())))
+    route(named + "new", inv.act_named_create, post=True)
+    route(named + "<rid:int>", inv.act_named_save, post=True)
+    route(named + "<rid:int>/delete", inv.act_named_delete, delete=True)
 
     @app.get("/static/<path:path>")
     def static(path):

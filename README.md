@@ -127,7 +127,7 @@ The v4 migration prevents IDs from being reused going forward. It cannot recover
 
 `demo/` is a gitignored sandbox for demonstration, development, and manual testing, separate from the live `data/` store. `lablord init --demo` loads `src/lablord/fixtures/demo.json`: 65 synthetic customers, 183 tickets across six months, 57 parts, and stock levels that reflect parts used in repairs. The six-month ticket history ends yesterday (UTC) each time you initialize it.
 
-`lablord demo` initializes that database only when it is missing, prints a short introduction and URL, opens the browser, and serves until Ctrl+C. To reset an existing demo, stop any server using it first:
+`lablord demo` initializes that database only when it is missing, prints a short introduction and URL, opens the browser, and serves until Ctrl+C. Existing stores must have the `demo_fixture` marker created by `init --demo`, even in the default `demo/` directory. If an older demo lacks the marker, use a fresh directory. To reset an existing demo, stop any server using it first:
 
 ```bash
 bin/lablord init --demo --force --yes
@@ -183,7 +183,7 @@ bin/lablord demo   # http://127.0.0.1:18743
 
 Server-rendered pages (dashboard, customers, tickets, parts, categories, locations) with htmx live search and inline updates; every form also works without JavaScript. The ticket page separates repair details, status/payments, and repair report/parts-used into sharp panels; part actions preserve drafts elsewhere and a print summary uses saved values only. The web layer is a thin adapter over the same core rules as the CLI. Binds 127.0.0.1 only; Host + Origin/CSRF guards; framing headers on every response; UTF-8 form handling; no telemetry.
 
-Start a repair from the dashboard or a customer record. Search the repair list by ticket number (`#123`), customer, device, or serial, or use the Open, Awaiting pickup, and Picked up unpaid views. On a ticket, use the status, payment, and pickup dropdowns to record the handoff. Save prices, repair details, and the repair report separately. If another window or the CLI changed that section while you were editing, the app leaves your draft on the page without overwriting the saved record. Copy the draft before reloading and reconcile it with the saved values. The print summary uses saved values only.
+Start a repair from the dashboard or a customer record. Search the repair list by ticket number (`#123`), customer, device, or serial, or use the Open, Awaiting pickup, and Picked up unpaid views. On a ticket, use the status, payment, and pickup dropdowns to record the handoff. With more than 200 parts in inventory, select **Choose a part…** to load the picker on demand. Save prices, repair details, and the repair report separately. If another window or the CLI changed that section while you were editing, the app leaves your draft on the page without overwriting the saved record. Copy the draft before reloading and reconcile it with the saved values. The print summary uses saved values only.
 
 Customer, part, category, and location edit forms also keep your draft and refuse to overwrite newer edits. Stock movements alone do not block a part details save.
 
@@ -201,7 +201,7 @@ bin/lablord auth setup    # once, at an interactive terminal
 bin/lablord serve
 ```
 
-The default listener is `127.0.0.1:18743` (`DEFAULT_PORT` in `config.py`). Use `--data-dir` or `--port` only when intentionally overriding a default. Keep the listener on loopback: the app rejects non-loopback Host and Origin headers by design, and auth is not built in. To use it from another machine, tunnel the port over SSH (`ssh -L 18743:127.0.0.1:18743 user@host`) and open `http://127.0.0.1:18743`.
+The default listener is `127.0.0.1:18743` (`DEFAULT_PORT` in `config.py`). Use `--data-dir` or `--port` only when intentionally overriding a default. Keep the listener on loopback: the app rejects non-loopback Host and Origin headers by design. To use it from another machine, tunnel the port over SSH (`ssh -L 18743:127.0.0.1:18743 user@host`) and open `http://127.0.0.1:18743`.
 
 ### Hermes s6 container
 
@@ -232,7 +232,7 @@ sudo -- /usr/bin/python3 -I /opt/lablord/bin/lablord service stop --scope system
 
 Run `lablord service status --scope user --json` (or `--scope system`) to inspect the installed target, URL and runtime user when detectable. If the target is unknown, check your deployment rather than assuming it uses `data/`. The service does not change ordinary CLI defaults: pass `--data-dir` to CLI commands only if the installed service was configured with a different store. For the private system-wide store above, use `sudo -u lablord /opt/lablord/bin/lablord --data-dir /srv/lablord stats --json` from an authorized account. Do not loosen database permissions to give an agent access.
 
-The launcher and generated systemd unit use `/usr/bin/python3`. The CLI needs only the standard library. The web app uses system-installed Debian packages, or the packages unpacked into `.deps/debian` by `sh bin/setup-debian-deps`. Neither path uses a project venv or pip.
+The launcher and generated systemd unit use `/usr/bin/python3`. The CLI needs only the standard library with SQLite 3.35 or later (`UPDATE … RETURNING` for stock changes). The web app uses system-installed Debian packages, or the packages unpacked into `.deps/debian` by `sh bin/setup-debian-deps`. Neither path uses a project venv or pip.
 
 Stop LabLord before the first dependency refresh that converts a real `.deps/debian` directory to a symlink. After that conversion a running process keeps using its old release; restart it to load the new one.
 

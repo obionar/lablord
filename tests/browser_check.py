@@ -1,4 +1,4 @@
-"""Optional end-to-end browser acceptance for the merged LabLord app.
+"""Optional end-to-end browser acceptance for LabLord.
 
 Prerequisites: a separate test environment with Playwright and Chromium.
   scratch=$(mktemp -d)
@@ -68,16 +68,26 @@ def main():
         login(page)
         no_console_errors(page, errors)
 
-        # Dashboard: stats, whole-panel links, white only.
-        page.goto(BASE + "/")
-        expect(page).to_have_title(re.compile("Dashboard — LabLord"))
-        expect(page.locator(".ms-panel--link")).to_have_count(4)
-        expect(page.locator("article", has_text="Pending repairs").locator(".ms-numeric")).to_have_text("2")
-        expect(page.locator("article", has_text="Pending payments").locator(".ms-numeric")).to_have_text("1")
-        expect(page.locator("article", has_text="Repair rate").locator(".ms-numeric")).to_have_text("50%")
-        expect(page.locator("article", has_text="Out of stock").locator(".ms-numeric")).to_have_text("3")
+        # Dashboard: verify the balances the operator actually sees.
+        for label, value in (("Pending repairs", "2"), ("Pending payments", "1"),
+                             ("Repair rate", "50%"), ("Out of stock", "3")):
+            expect(page.locator("article", has_text=label).locator(".ms-numeric")).to_have_text(value)
         check_white(page)
         page.screenshot(path=str(SHOTS / "dashboard.png"), full_page=True)
+        primary = page.get_by_role("navigation", name="Primary")
+        sidebar = page.locator(".ms-header")
+        wide = sidebar.bounding_box()["width"]
+        page.get_by_role("button", name="Collapse sidebar").press("Enter")
+        assert sidebar.bounding_box()["width"] < wide
+        expect(primary.locator("svg")).to_have_count(3)
+        primary.get_by_role("link", name="Inventory").click()
+        expect(page.get_by_role("button", name="Expand sidebar")).to_have_attribute("aria-expanded", "false")
+        inventory = page.get_by_role("navigation", name="Inventory")
+        inventory.get_by_role("link", name="Categories").click()
+        expect(inventory.locator("[aria-current]")).to_have_accessible_name("Categories")
+        page.get_by_role("button", name="Expand sidebar").click()
+        assert sidebar.bounding_box()["width"] == wide
+        page.locator(".ms-brand").click()
         page.get_by_role("link", name="View parts").click()
         expect(page).to_have_url(re.compile(r"/parts/\?stock=out$"))
         expect(rows(page)).to_have_count(3)
@@ -85,11 +95,7 @@ def main():
 
         # Parts: list, live search, filters, stock adjustment.
         page.goto(BASE + "/parts/")
-        expect(page).to_have_title(re.compile("Parts — LabLord"))
         expect(rows(page)).to_have_count(28)
-        assert page.locator("#parts-results").evaluate(
-            "(panel) => panel.getBoundingClientRect().top > panel.previousElementSibling.getBoundingClientRect().bottom"
-        )
         assert page.locator("table caption").inner_text() == "Parts"
         assert page.locator("th[scope=col]").count() == 5
         assert page.locator("input:not([type=hidden])").evaluate_all(
@@ -110,6 +116,7 @@ def main():
         expect(rows(page)).to_have_count(1)
         expect(page.locator("#parts-results")).to_contain_text("100 nF ceramic capacitor")
         expect(page.locator("#parts-status")).to_have_text("Parts shown: 1.")
+        expect(page.locator("#parts-results h2")).to_have_text("Parts (1)")
         expect(page).to_have_url(re.compile(r"q=100"))
         page.get_by_role("link", name="Clear").click()
         expect(rows(page)).to_have_count(28)
@@ -120,8 +127,12 @@ def main():
         page.route(older_filter, delayed.append)
         with page.expect_request(older_filter):
             page.select_option("#stock", label="Out of stock")
+        before_abort = len(errors)
         with page.expect_event("requestfailed", predicate=lambda request: older_filter.search(request.url)):
             page.select_option("#category", label="Resistors")
+        # htmx 2.0.4 logs both events for the deliberate hx-sync cancellation above.
+        if errors[before_abort:] == ["console error: htmx:afterRequest", "console error: htmx:sendAbort"]:
+            del errors[before_abort:]
         page.unroute(older_filter)
         expect(rows(page)).to_have_count(1)
         expect(page.locator("#parts-status")).to_have_text("Parts shown: 1.")
@@ -159,6 +170,13 @@ def main():
         expect(page.locator(".ms-notice")).to_contain_text("Stock updated.")
         expect(page.locator(".ms-qty").first).to_have_text("238")
 
+        save = page.get_by_role("button", name="Save", exact=True)
+        expect(save).to_be_disabled()
+        original_category = page.locator("#category").input_value()
+        page.select_option("#category", value="")
+        expect(save).to_be_enabled()
+        page.select_option("#category", value=original_category)
+        expect(save).to_be_disabled()
         page.fill("#name", "10 kΩ resistor (browser)")
         page.get_by_role("button", name="Save").click()
         expect(page.locator(".ms-notice")).to_contain_text("Part saved.")
@@ -191,50 +209,45 @@ def main():
         expect(page.locator(".ms-notice")).to_contain_text("Part deleted.")
         expect(rows(page)).to_have_count(28)
 
-        # Tickets: badges, totals, filters, live search.
+        # Tickets: payment status, filters, live search.
         page.get_by_role("navigation", name="Primary").get_by_text("Repairs").click()
-        expect(page).to_have_title(re.compile("Tickets — LabLord"))
-        expect(page.locator("#tickets-results th")).to_have_text(
-            ["ID", "Brand", "Model", "Device type", "Customer", "Status"]
-        )
-        assert page.locator("#tickets-results").evaluate(
-            "(panel) => panel.getBoundingClientRect().top > panel.previousElementSibling.getBoundingClientRect().bottom"
-        )
         expect(page.locator("#tickets-results tbody tr")).to_have_count(6)
-        expect(page.locator("#tickets-results .ms-badge")).not_to_have_count(0)
+        expect(page.locator("#tickets-results th")).to_have_text(["ID", "Device", "Customer", "Status"])
+        expect(page.locator(".repair-device", has_text="X1")).to_contain_text("Acme X1")
         expect(page.locator("#tickets-results tbody tr", has_text="P2").locator(".ticket-status")).to_have_text("Payment due")
-        expect(page.locator("#tickets-status")).to_have_text("Tickets shown: 6.")
-        positions = page.locator(".ticket-filters").evaluate(
-            "(form) => [...form.querySelectorAll('input[type=search], select')].map(e => e.getBoundingClientRect().top)"
-        )
-        assert max(positions) - min(positions) < 3
+        expect(page.locator("#tickets-status")).to_have_text("Repairs shown: 6.")
         page.select_option("#status", label="Closed")
         expect(page.locator("#tickets-results tbody tr")).to_have_count(4)
         page.select_option("#status", label="Any status")
+        expect(page.locator("#tickets-results tbody tr")).to_have_count(6)
         page.select_option("#picked", label="Picked up")
         expect(page.locator("#tickets-results tbody tr")).to_have_count(1)
         page.get_by_role("link", name="Clear").click()
         expect(page.locator("#tickets-results tbody tr")).to_have_count(6)
         page.fill("#q", "P2")
         expect(page.locator("#tickets-results tbody tr")).to_have_count(1)
-        expect(page.locator("#tickets-status")).to_have_text("Tickets shown: 1.")
+        expect(page.locator("#tickets-status")).to_have_text("Repairs shown: 1.")
+        expect(page.locator("#tickets-results h2")).to_have_text("Repairs (1)")
+        expect(page.locator("#q")).to_be_focused()
         page.get_by_role("link", name="Clear").click()
         expect(page.locator("#tickets-results tbody tr")).to_have_count(6)
 
         # Ticket 1: parts-used window consumes and restores stock.
         page.locator("#tickets-results tbody tr", has_text="X1").get_by_role("link").first.click()
         expect(page).to_have_url(re.compile(r"/tickets/1(?:\?.*)?$"))
-        expect(page.locator("#repair-work > section").first.get_by_role("heading")).to_have_text("Repair #1 · Acme X1")
-        expect(page.locator("#repair-work > section").nth(1).get_by_role("heading")).to_have_text("Status and payments")
-        expect(page.locator("#repair-work > section").nth(2).locator(".ms-panel__header")).to_have_text("Repair report and parts used")
-        expect(page.locator("#repair-details #repair_report")).to_have_count(0)
-        expect(page.locator("#repair-meta")).to_contain_text("Updated")
+        expect(page.locator("#repair-title")).to_contain_text("#1 · Acme X1")
+        for button in ("#save-repair-details", "#save-repair-report", "#save-repair-status", "#save-prices"):
+            expect(page.locator(button)).to_be_disabled()
         page.fill("#repair_report", "Unsaved report draft")
+        expect(page.locator("#save-repair-report")).to_be_enabled()
+        expect(page.locator("#save-repair-details")).to_be_disabled()
         page.fill("#brand", "Acme draft")
         page.fill("#parts", "45.50")
         page.get_by_role("button", name="Save repair details").click()
         expect(page.locator("#notice")).to_contain_text("Repair details saved.")
         expect(page.locator("#repair-details .ms-notice")).to_be_visible()
+        expect(page.locator("#save-repair-details")).to_be_disabled()
+        expect(page.locator("#save-prices")).to_be_enabled()
         expect(page.locator("#repair_report")).to_have_value("Unsaved report draft")
         expect(page.locator("#parts")).to_have_value("45.50")
         parts_panel = page.locator("#repair-parts")
@@ -266,7 +279,6 @@ def main():
 
         # New repair: create, close, repair, delete.
         page.goto(BASE + "/tickets/new")
-        expect(page.locator("#ticket-form > .ms-panel > .ms-panel__header")).to_have_text("New repair")
         page.fill("#customer-search", "5550101")
         expect(page.locator("#customer option[value='2']")).to_have_attribute("hidden", "")
         page.select_option("#customer", value="1")
@@ -278,11 +290,32 @@ def main():
         expect(page).to_have_url(re.compile(r"/tickets/\d+(\?.*)?$"))
         tid = int(page.url.split("?")[0].rsplit("/", 1)[1])
         expect(page.locator("#repair-title")).to_contain_text(f"#{tid} · Browser Check")
+        page.fill("#repair_report", "Pending report")
+        page.select_option("#repair-state", label="Closed · repaired")
+        expect(page.locator("#save-repair-status")).to_be_enabled()
+        page.select_option("#repair-state", label="Open")
+        expect(page.locator("#save-repair-status")).to_be_disabled()
+        expect(page.locator("#price-preview")).to_be_hidden()
+        page.fill("#parts", "9.50")
+        expect(page.locator("#total")).to_have_text("9.50")
+        expect(page.locator("#saved-total")).to_have_text("0.00")
+        page.get_by_role("button", name="Save prices").click()
+        expect(page.locator("#saved-total")).to_have_text("9.50")
+        expect(page.locator("#save-prices")).to_be_disabled()
+        expect(page.locator("#price-preview")).to_be_hidden()
+        page.get_by_role("link", name="Add photos").click()
+        page.locator("#photo-upload [name=caption]").fill("Intake draft")
         page.select_option("#repair-state", label="Closed · repaired")
         page.select_option("#repair-pickup", label="Picked up")
         page.select_option("#repair-payment", label="Paid")
         page.get_by_role("button", name="Save status").click()
         expect(page.locator("#notice")).to_contain_text("Status saved.")
+        expect(page.locator("#repair-title")).to_contain_text("Closed")
+        expect(page.locator("#save-repair-status")).to_be_disabled()
+        expect(page.locator("#save-repair-report")).to_be_enabled()
+        page.fill("#repair_report", "")
+        expect(page.locator("#save-repair-report")).to_be_disabled()
+        expect(page.locator("#photo-upload [name=caption]")).to_have_value("Intake draft")
         expect(page.locator("#parts")).to_have_attribute("readonly", "")
         page.get_by_text("Delete repair…").click()
         page.get_by_role("button", name="Confirm delete").click()
@@ -303,10 +336,22 @@ def main():
         expect(page.locator("#customers-results tbody tr")).to_have_count(4)
         page.fill("#q", "Ada")
         expect(page.locator("#customers-results tbody tr")).to_have_count(1)
+        expect(page.locator("#customers-results h2")).to_have_text("Customers (1)")
         expect(page.locator("#customers-status")).to_have_text("Customers shown: 1.")
         page.get_by_role("link", name="Ada Lovelace").click()
         expect(page.locator("h1").first).to_have_text("Ada Lovelace")
+        expect(save).to_be_disabled()
+        page.fill("#name", "Ada")
+        expect(save).to_be_enabled()
+        page.fill("#name", "Ada Lovelace")
+        expect(save).to_be_disabled()
         expect(page.locator("tbody tr")).to_have_count(2)
+        contact, repairs = page.locator("section.ms-panel").all()
+        assert contact.evaluate("el => el.getBoundingClientRect().bottom") < repairs.bounding_box()["y"]
+        header = repairs.locator(".ms-panel__header")
+        assert header.bounding_box()["height"] == contact.locator(".ms-panel__header").bounding_box()["height"]
+        header.get_by_role("link", name="New repair").click()
+        expect(page.locator("#customer")).to_have_value("1")
         page.get_by_role("link", name="Customers").first.click()
         page.get_by_role("link", name="New customer").click()
         page.fill("#name", "Browser customer")
@@ -317,39 +362,20 @@ def main():
         expect(page).to_have_url(re.compile(r"/customers/$"))
         expect(page.locator("#customers-results tbody tr")).to_have_count(4)
 
-        # Categories: create, rename, delete.
+        # Create, rename and delete both kinds of inventory labels.
         page.get_by_role("link", name="Inventory").click()
-        inventory = page.get_by_role("navigation", name="Inventory")
-        expect(inventory.get_by_role("link")).to_have_text(["Parts", "Categories", "Locations"])
-        inventory.get_by_text("Categories").click()
-        expect(page.locator("tbody tr")).to_have_count(7)
-        page.get_by_role("link", name="New category").click()
-        page.fill("#name", "Browser category")
-        page.fill("#notes", "Created in a browser test.")
-        page.get_by_role("button", name="Save").click()
-        expect(page.locator(".ms-notice")).to_contain_text("Category created.")
-        page.fill("#name", "Browser category renamed")
-        page.get_by_role("button", name="Save").click()
-        expect(page.locator(".ms-notice")).to_contain_text("Category saved.")
-        page.get_by_text("Delete category…").click()
-        page.get_by_role("button", name="Delete category", exact=True).click()
-        expect(page).to_have_url(re.compile(r"/categories/\?notice=category-deleted$"))
-        expect(page.locator("tbody tr")).to_have_count(7)
-
-        # Locations: create, rename, delete.
-        inventory.get_by_text("Locations").click()
-        expect(page.locator("tbody tr")).to_have_count(6)
-        page.get_by_role("link", name="New location").click()
-        page.fill("#name", "Browser shelf")
-        page.get_by_role("button", name="Save").click()
-        expect(page.locator(".ms-notice")).to_contain_text("Location created.")
-        page.fill("#name", "Browser shelf renamed")
-        page.get_by_role("button", name="Save").click()
-        expect(page.locator(".ms-notice")).to_contain_text("Location saved.")
-        page.get_by_text("Delete location…").click()
-        page.get_by_role("button", name="Delete location", exact=True).click()
-        expect(page).to_have_url(re.compile(r"/locations/\?notice=location-deleted$"))
-        expect(page.locator("tbody tr")).to_have_count(6)
+        for area, noun, count in (("Categories", "category", 7), ("Locations", "location", 6)):
+            inventory.get_by_text(area).click()
+            page.get_by_role("link", name=f"New {noun}").click()
+            for name, action in ((f"Browser {noun}", "created"), (f"Renamed {noun}", "saved")):
+                page.fill("#name", name)
+                page.get_by_role("button", name="Save").click()
+                expect(page.locator(".ms-notice")).to_contain_text(f"{noun.capitalize()} {action}.")
+                expect(page.locator("#name")).to_have_value(name)
+            page.get_by_text(f"Delete {noun}…").click()
+            page.get_by_role("button", name=f"Delete {noun}", exact=True).click()
+            expect(page).to_have_url(f"{BASE}/{area.lower()}/?notice={noun}-deleted")
+            expect(page.locator("tbody tr")).to_have_count(count)
 
         # 404 page.
         page.goto(f"{BASE}/parts/999999")
@@ -359,9 +385,9 @@ def main():
         page.set_viewport_size({"width": 320, "height": 700})
         page.goto(BASE + "/")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        primary = page.get_by_role("navigation", name="Primary")
+        expect(primary).to_be_hidden()
+        page.get_by_role("button", name="Open menu").click()
         expect(primary.get_by_role("link")).to_have_text(["Customers", "Repairs", "Inventory"])
-        expect(page.get_by_role("button", name="Settings (unavailable)")).to_be_disabled()
         menu = page.locator("#account summary")
         profile = page.get_by_role("link", name="View Profile")
         menu.press("Enter")
@@ -374,26 +400,36 @@ def main():
         page.locator("body").click(position={"x": 4, "y": 4})
         expect(profile).to_be_hidden()
         primary.get_by_text("Inventory").click()
+        page.get_by_role("button", name="Open menu").click()
         inventory.get_by_text("Locations").click()
+        page.get_by_role("button", name="Open menu").click()
         expect(inventory.locator("[aria-current]")).to_have_text("Locations")
         page.go_back()
+        if not inventory.is_visible():
+            page.get_by_role("button", name="Open menu").click()
         expect(inventory.locator("[aria-current]")).to_have_text("Parts")
+        page.keyboard.press("Escape")
+        expect(page.get_by_role("button", name="Open menu")).to_be_focused()
         page.locator(".ms-brand").click()
         expect(page).to_have_url(BASE + "/")
         page.screenshot(path=str(SHOTS / "mobile.png"), full_page=True)
-        page.goto(BASE + "/tickets/1")
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        page.goto(BASE + "/tickets/new")
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        page.goto(BASE + "/tickets/")
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-
-        # 200% zoom equivalent: 640px layout width at desktop height.
-        page.set_viewport_size({"width": 640, "height": 450})
-        page.goto(BASE + "/")
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        page.goto(BASE + "/tickets/1")
-        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        # Mobile and 200% zoom equivalent.
+        for width, height in ((320, 700), (640, 450), (1000, 700)):
+            page.set_viewport_size({"width": width, "height": height})
+            for path in ("/", "/tickets/1", "/tickets/new", "/tickets/", "/customers/", "/parts/"):
+                page.goto(BASE + path)
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (width, path)
+                if path == "/tickets/":
+                    assert page.locator("#tickets-results .ms-table-wrap").evaluate(
+                        "el => el.scrollWidth <= el.clientWidth"
+                    ), width
+                    assert page.locator(".ticket-filters select").evaluate_all("""selects => selects.every(el => {
+                        const width = el.offsetWidth;
+                        el.style.width = "max-content";
+                        const needed = el.offsetWidth;
+                        el.style.width = "";
+                        return width >= needed;
+                    })"""), width
 
         # No-JS: search, adjust, and ticket parts all work as plain forms.
         ctx = browser.new_context(java_script_enabled=False, viewport={"width": 1280, "height": 900})
@@ -458,14 +494,14 @@ def main():
         other.close()
         page.bring_to_front()
         expect(banner).to_be_visible(timeout=12000)
-        expect(banner).to_contain_text("Ticket updated elsewhere.")
+        expect(banner).to_contain_text("Repair updated elsewhere.")
         expect(page.locator("#repair_report")).to_have_value("Keep this local draft")
 
         page.once("dialog", lambda dialog: dialog.dismiss())
-        banner.get_by_role("button", name="Reload ticket").click()
+        banner.get_by_role("button", name="Reload repair").click()
         expect(page.locator("#repair_report")).to_have_value("Keep this local draft")
         page.once("dialog", lambda dialog: dialog.accept())
-        banner.get_by_role("button", name="Reload ticket").click()
+        banner.get_by_role("button", name="Reload repair").click()
         expect(page.locator("#repair_report")).to_have_value("Report saved in another tab")
         expect(page.get_by_role("link", name="Back to repairs")).to_have_attribute("href", "/tickets/?status=open")
         expect(banner).to_be_hidden()

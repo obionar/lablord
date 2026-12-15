@@ -1,179 +1,175 @@
 import io
-import json
-import tempfile
-import unittest
-from contextlib import redirect_stdout
-from pathlib import Path
+from unittest import mock
 
-from lablord import cli, db
+import config
+from lablord import cli, core, db, inventory
+from helpers import Scratch, Seeded
 
 
-class Cli(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-
-    def run_cli(self, *argv):
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            code = cli.main(["--data-dir", self.tmp.name, *argv], default_data_dir=Path(self.tmp.name) / "shop")
-        return code, buf.getvalue()
-
+class Cli(Scratch):
     def test_missing_store_is_not_created_by_stats(self):
-        self.assertEqual(self.run_cli("stats", "--json")[0], 1)
-        self.assertFalse((Path(self.tmp.name) / db.FILENAME).exists())
+        self.command("stats", "--json", status=1)
+        self.assertFalse((self.root / db.FILENAME).exists())
 
-    def test_create_commands_return_json_ids(self):
-        self.run_cli("init")
-        code, out = self.run_cli("customers", "add", "--name", "Bench Customer", "--json")
-        self.assertEqual(code, 0)
-        cid = json.loads(out)["id"]
-        code, out = self.run_cli("tickets", "new", "--customer", str(cid),
-                                 "--issue=Powers off — intermittently", "--json")
-        self.assertEqual(code, 0)
-        tid = json.loads(out)["id"]
-        code, out = self.run_cli("tickets", "show", str(tid), "--json")
-        self.assertEqual(code, 0)
-        ticket = json.loads(out)
-        self.assertEqual((ticket["customer_id"], ticket["reported_issue"]),
-                         (cid, "Powers off — intermittently"))
+    def test_seed_requires_explicit_overwrite(self):
+        self.command("seed")
+        self.assertIn("not empty", self.command("seed", status=1))
+        with mock.patch("sys.stdin", io.StringIO()):
+            self.assertIn("--yes", self.command("seed", "--force", status=1))
+        self.command("seed", "--force", "--yes")
 
-    def test_flow(self):
-        self.assertEqual(self.run_cli("seed")[0], 0)
-        code, out = self.run_cli("customers", "list", "--json")
-        self.assertEqual(code, 0)
-        self.assertGreaterEqual(len(json.loads(out)), 3)
-        code, out = self.run_cli("tickets", "list", "--picked-up", "--unpaid", "--json")
-        self.assertEqual(code, 0)
-        self.assertGreaterEqual(len(json.loads(out)), 1)
-        code, out = self.run_cli("stats", "--json")
-        self.assertEqual(code, 0)
-        self.assertIsNotNone(json.loads(out)["repair_rate"])
+    def test_future_database_is_rejected(self):
+        self.command("init")
+        con = db.connect(self.root)
+        con.execute("PRAGMA user_version=99")
+        con.close()
+        with self.assertRaises(RuntimeError):
+            db.connect(self.root)
+        for args in (("stats",), ("parts", "list"), ("serve",)):
+            with self.subTest(args=args), mock.patch("lablord.web.app.run") as run:
+                self.command(*args, status=1)
+                run.assert_not_called()
 
-    def test_awaiting_pickup_excludes_open_and_picked_up_tickets(self):
-        self.run_cli("seed")
-        _, out = self.run_cli("tickets", "list", "--json")
-        expected = [t["id"] for t in json.loads(out) if t["closed"] and not t["picked_up"]]
-        self.assertTrue(expected)
-        code, out = self.run_cli("tickets", "list", "--awaiting-pickup", "--json")
-        self.assertEqual(code, 0)
-        self.assertEqual([t["id"] for t in json.loads(out)], expected)
+    def test_incomplete_commands_report_usage_errors(self):
+        for args in (("tickets", "set", "1"), ("parts", "adjust", "1")):
+            with self.subTest(args=args), self.assertRaises(SystemExit) as error:
+                self.command(*args)
+            self.assertEqual(error.exception.code, 2)
 
-    def test_error_exit(self):
-        self.run_cli("seed")
-        self.assertEqual(self.run_cli("tickets", "show", "999")[0], 1)
-        self.assertEqual(self.run_cli("tickets", "edit", "1", "--parts", "-5")[0], 1)
+    def test_serve_reads_config_and_explicit_port_overrides_it(self):
+        with mock.patch.object(config, "DEFAULT_PORT", 19912, create=True):
+            parser = cli._build_parser()
+            self.assertEqual(parser.parse_args(["serve"]).port, 19912)
+            self.assertEqual(parser.parse_args(["serve", "--port", "19913"]).port, 19913)
 
-    def test_ticket_edit_without_fields_fails(self):
-        self.run_cli("seed")
-        for tid in ("1", "999"):
-            code, out = self.run_cli("tickets", "edit", tid)
-            self.assertEqual((code, out), (1, ""))
+    def test_cli_table_numbers_are_not_truncated(self):
+        table = cli._table(["ID", "Qty"], [4, 6], [(10000, 1000000000)])
+        self.assertIn("10000", table)
+        self.assertIn("1000000000", table)
 
-    def test_lock_via_cli(self):
-        self.run_cli("seed")
-        # seed ticket 3 is closed and paid -> prices locked
-        self.assertEqual(self.run_cli("tickets", "edit", "3", "--parts", "1.00")[0], 1)
-
-    def test_edit_lock_no_partial(self):
-        self.run_cli("seed")
-        code, _ = self.run_cli("tickets", "edit", "3", "--brand", "Changed", "--parts", "1.00")
-        self.assertEqual(code, 1)
-        _, out = self.run_cli("tickets", "show", "3", "--json")
-        self.assertEqual(json.loads(out)["brand"], "Acme")
-
-    def test_write_flow(self):
-        self.assertEqual(self.run_cli("init")[0], 0)
-        self.assertEqual(self.run_cli("customers", "add", "--name", "Test", "--phone", "555")[0], 0)
-        self.assertEqual(self.run_cli("tickets", "new", "--customer", "1", "--brand", "Acme")[0], 0)
-        self.assertEqual(self.run_cli("tickets", "set", "1", "--status", "closed")[0], 0)
-        self.assertEqual(self.run_cli("tickets", "edit", "1", "--parts", "1.00", "--repair", "2.00")[0], 0)
-        self.assertEqual(self.run_cli("tickets", "set", "1", "--paid", "yes")[0], 0)
-        self.assertEqual(self.run_cli("tickets", "set", "1", "--repaired", "yes")[0], 0)
-
-        _, out = self.run_cli("tickets", "show", "1", "--json")
-        t = json.loads(out)
+    def test_intake_prices_and_payment(self):
+        self.command("init")
+        cid = self.cli_json("customers", "add", "--name", "Bench Customer")["id"]
+        tid = str(self.cli_json("tickets", "new", "--customer", str(cid), "--issue=Powers off — intermittently")["id"])
+        self.command("tickets", "edit", tid, "--parts", "1.00", "--repair", "2.05")
+        for field, value in (("--status", "closed"), ("--paid", "yes"), ("--repaired", "yes")):
+            self.command("tickets", "set", tid, field, value)
+        t = self.cli_json("tickets", "show", tid)
+        self.assertEqual((t["customer_id"], t["reported_issue"]), (cid, "Powers off — intermittently"))
         self.assertEqual((t["closed"], t["paid"], t["repaired"]), (1, 1, 1))
-        self.assertEqual((t["parts_cents"], t["repair_cents"]), (100, 200))
+        self.assertEqual((t["parts_cents"], t["repair_cents"]), (100, 205))
 
-        self.assertEqual(self.run_cli("customers", "edit", "1", "--mail", "x@example.test")[0], 0)
-        _, out = self.run_cli("customers", "show", "1", "--json")
-        self.assertEqual(json.loads(out)["customer"]["mail"], "x@example.test")
 
-        self.assertEqual(self.run_cli("tickets", "delete", "1", "--yes")[0], 0)
-        self.assertEqual(self.run_cli("customers", "delete", "1", "--yes")[0], 0)
+class Repairs(Seeded):
+    def test_awaiting_pickup_excludes_open_and_collected_tickets(self):
+        expected = [t["id"] for t in self.cli_json("tickets", "list") if t["closed"] and not t["picked_up"]]
+        self.assertTrue(expected)
+        self.assertEqual([t["id"] for t in self.cli_json("tickets", "list", "--awaiting-pickup")], expected)
 
-    def test_repair_deletes_require_confirmation(self):
-        self.run_cli("seed")
-        self.assertEqual(self.run_cli("tickets", "delete", "1")[0], 1)
-        self.assertEqual(self.run_cli("customers", "delete", "1", "--cascade")[0], 1)
-        _, out = self.run_cli("tickets", "list", "--json")
-        self.assertEqual(len(json.loads(out)), 6)
-        self.assertEqual(self.run_cli("tickets", "delete", "1", "--yes")[0], 0)
-        self.assertEqual(self.run_cli("customers", "delete", "1", "--cascade", "--yes")[0], 0)
-        _, out = self.run_cli("tickets", "list", "--json")
-        self.assertEqual(len(json.loads(out)), 4)
+    def test_rejected_edits_are_atomic(self):
+        self.command("tickets", "edit", "1", status=1)
+        self.command("tickets", "edit", "1", "--parts", "-5", status=1)
+        self.command("tickets", "edit", "3", "--brand", "Changed", "--parts", "1.00", status=1)
+        self.assertEqual(self.cli_json("tickets", "show", "3")["brand"], "Acme")
+
+    def test_deletes_require_confirmation(self):
+        with mock.patch("sys.stdin", io.StringIO()):
+            for args in (("tickets", "delete", "1"), ("customers", "delete", "1", "--cascade"),
+                         ("parts", "delete", "1")):
+                self.assertIn("--yes", self.command(*args, status=1))
+        self.assertEqual(len(core.list_tickets(self.con)), 6)
+        self.assertEqual(inventory.get_component(self.con, 1)["quantity"], 240)
+        self.command("tickets", "delete", "1", "--yes")
+        self.command("customers", "delete", "1", "--cascade", "--yes")
+        self.assertEqual(len(core.list_tickets(self.con)), 4)
+
+    def test_cascade_requires_current_snapshot(self):
+        snapshot = self.cli_json("customers", "show", "1")["cascade_snapshot"]
+        self.command("tickets", "new", "--customer", "1")
+        args = ("customers", "delete", "1", "--cascade", "--yes", "--expected-cascade")
+        self.command(*args, snapshot, status=1)
+        refreshed = self.cli_json("customers", "show", "1")
+        self.assertEqual(len(refreshed["tickets"]), 3)
+        self.command(*args, refreshed["cascade_snapshot"])
 
     def test_customer_cascade_refuses_new_ticket_added_after_confirmation(self):
-        from unittest.mock import patch
-
-        from lablord import core
-
-        self.run_cli("seed")
-
         def concurrent_intake(*args):
-            with db.transaction(other):
-                core.create_ticket(other, 1, model="New intake")
+            core.create_ticket(self.con, 1, model="New intake")
             return True
 
-        other = db.connect(self.tmp.name)
-        self.addCleanup(other.close)
-        with patch.object(cli, "_confirm", side_effect=concurrent_intake):
-            self.assertEqual(self.run_cli("customers", "delete", "1", "--cascade")[0], 1)
-        self.assertEqual(len(core.list_tickets(other, customer_id=1)), 3)
-        self.assertEqual(core.get_customer(other, 1)["id"], 1)
+        with mock.patch.object(cli, "_confirm", concurrent_intake):
+            self.command("customers", "delete", "1", "--cascade", status=1)
+        self.assertEqual(len(core.list_tickets(self.con, customer_id=1)), 3)
 
     def test_ticket_delete_refuses_status_change_during_confirmation(self):
-        from unittest.mock import patch
-        from lablord import core, inventory
-
-        self.run_cli("seed")
-        other = db.connect(self.tmp.name)
-        self.addCleanup(other.close)
-        balance = inventory.get_component(other, 2)["quantity"]
+        balance = inventory.get_component(self.con, 2)["quantity"]
 
         def close_during_prompt(label, *args):
-            core.set_status(other, 1, "closed")
+            self.assertIn("parts used return to stock", label)
+            core.set_status(self.con, 1, "closed")
             return True
 
-        with patch.object(cli, "_confirm", side_effect=close_during_prompt) as confirm:
-            self.assertEqual(self.run_cli("tickets", "delete", "1")[0], 1)
-        self.assertIn("parts used return to stock", confirm.call_args.args[0])
-        self.assertEqual(core.get_ticket(other, 1)["closed"], 1)
-        self.assertEqual(inventory.get_component(other, 2)["quantity"], balance)
+        with mock.patch.object(cli, "_confirm", close_during_prompt):
+            self.command("tickets", "delete", "1", status=1)
+        self.assertEqual(core.get_ticket(self.con, 1)["closed"], 1)
+        self.assertEqual(inventory.get_component(self.con, 2)["quantity"], balance)
 
-    def test_customer_cascade_with_expected_snapshot_refuses_stale_agent_confirmation(self):
-        self.run_cli("seed")
-        _, out = self.run_cli("customers", "show", "1", "--json")
-        snapshot = json.loads(out)["cascade_snapshot"]
-        self.assertEqual(self.run_cli("tickets", "new", "--customer", "1")[0], 0)
-        args = ("customers", "delete", "1", "--cascade", "--yes", "--expected-cascade")
-        self.assertEqual(self.run_cli(*args, snapshot)[0], 1)
-        _, out = self.run_cli("customers", "show", "1", "--json")
-        refreshed = json.loads(out)
-        self.assertEqual(len(refreshed["tickets"]), 3)
-        self.assertEqual(self.run_cli(*args, refreshed["cascade_snapshot"])[0], 0)
+    def test_ticket_parts_adjust_stock_and_reject_stale_or_impossible_quantities(self):
+        args = ("tickets", "parts", "set-qty", "1", "--part", "2")
+        for qty, expected, status, saved in ((4, 2, 0, 4), (3, 2, 1, 4), (181, 4, 1, 4), (1, 4, 0, 1)):
+            with self.subTest(qty=qty):
+                self.command(*args, "--qty", str(qty), "--expected-qty", str(expected), status=status)
+                lines = self.cli_json("tickets", "parts", "list", "1")
+                self.assertEqual([p["quantity"] for p in lines if p["component_id"] == 2], [saved])
+                self.assertEqual(inventory.get_component(self.con, 2)["quantity"], 180 - saved)
+        self.command("tickets", "parts", "remove", "1", "--part", "2")
+        self.assertEqual(inventory.get_component(self.con, 2)["quantity"], 180)
+        self.assertIn("locked", self.command("tickets", "parts", "add", "3", "--part", "3", status=1))
 
-    def test_usage_exit(self):
-        with self.assertRaises(SystemExit) as cm:
-            cli.main(["--data-dir", self.tmp.name, "tickets", "set", "1"], default_data_dir=self.tmp.name)
-        self.assertEqual(cm.exception.code, 2)
 
-    def test_schema_version_error(self):
-        self.run_cli("seed")
-        con = db.connect(self.tmp.name)
-        con.execute("PRAGMA user_version=99")
-        con.commit()
-        con.close()
-        self.assertEqual(self.run_cli("stats")[0], 1)
-        self.assertEqual(self.run_cli("serve", "--port", "8000")[0], 1)
+class Inventory(Seeded):
+    def test_add_search_edit_adjust_delete(self):
+        self.command("categories", "add", "--name", "Sensors")
+        self.command("parts", "add", "--name", "Test sensor", "--category", "Sensors", "--qty", "5")
+        part, = self.cli_json("parts", "list", "--search", "sensor", "--category", "Sensors")
+        pid = str(part["id"])
+        self.command("parts", "edit", pid, "--value", "2 kΩ")
+        self.assertIn("5 -> 3", self.command("parts", "adjust", pid, "-2"))
+        self.command("parts", "adjust", pid, "-4", status=1)
+        changed = self.cli_json("parts", "show", pid)
+        self.assertEqual((changed["quantity"], changed["value"]), (3, "2 kΩ"))
+        self.command("parts", "delete", pid, "--yes")
+        self.command("parts", "show", pid, status=1)
+
+    def test_out_of_range_numbers_are_user_errors(self):
+        huge = "9" * 30
+        self.command("parts", "show", huge, status=1)
+        self.command("parts", "add", "--name", "Huge", "--qty", huge, status=1)
+        self.command("parts", "adjust", "1", huge, status=1)
+        self.assertEqual(inventory.get_component(self.con, 1)["quantity"], 240)
+
+    def test_adjust_reports_only_its_own_stock_change(self):
+        adjust = inventory.adjust_quantity
+
+        def concurrent_adjust(con, pid, delta):
+            adjust(self.con, pid, 3)
+            return adjust(con, pid, delta)
+
+        with mock.patch.object(inventory, "adjust_quantity", concurrent_adjust):
+            self.assertIn("243 -> 244", self.command("parts", "adjust", "1", "1"))
+
+    def test_interactive_named_delete_rejects_changed_link_set(self):
+        for kind, field, count, unlink in (("categories", "category", 5, "uncategorized"),
+                                          ("locations", "location", 3, "unplaced")):
+            def confirm(prompt, field=field):
+                self.assertIn(f"{field} 1", prompt)
+                inventory.update_component(self.con, 1, **{field: None})
+                inventory.create_component(self.con, "Replacement", **{field: 1})
+                return "yes"
+
+            with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", confirm):
+                code, out, err = self.run_cli("--data-dir", str(self.root), kind, "delete", "1")
+            self.assertIn(f"{count} part(s) will become {unlink}", out)
+            self.assertEqual(code, 1)
+            self.assertIn("changed since confirmation", err)
+            self.assertEqual(len(inventory.list_components(self.con, **{field: 1})), count)

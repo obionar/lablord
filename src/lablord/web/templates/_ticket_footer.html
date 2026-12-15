@@ -1,0 +1,10 @@
+<div id="repair-footer" class="ms-actions repair-footer" {% if refresh %}hx-swap-oob="true"{% endif %}>
+<a href="{{ back }}">← Back to repairs</a>
+<details class="repair-disclosure"><summary>Delete repair…</summary>
+<form id="delete-repair" method="post" action="/tickets/{{ ticket.id }}/delete">
+<input type="hidden" name="_csrf" value="{{ csrf }}">
+<input type="hidden" name="expected_closed" value="{{ 1 if ticket.closed else 0 }}">
+{% include "_delete_generation.html" %}
+<p>Delete repair #{{ ticket.id }}? {% if ticket.closed %}Parts used stay consumed.{% else %}Parts used return to stock.{% endif %} This also removes the photos listed in the Photos panel. This cannot be undone.</p>
+<button class="ms-button ms-button--danger" type="submit">Confirm delete</button></form></details>
+</div>

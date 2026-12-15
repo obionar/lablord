@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from lablord import cli, core, db, export, inventory, seed
 from lablord.web import app as web
-from test_inventory_web import Client
+from helpers import Client
 
 
 class AuditFixes(unittest.TestCase):

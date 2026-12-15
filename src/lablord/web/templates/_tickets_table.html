@@ -1,29 +1,30 @@
 {% if truncated %}<div class="ms-panel__body"><p class="ms-notice ms-notice--warning">Showing the first 500 — refine your search to see more.</p></div>{% endif %}
 {% if tickets %}
 {% set customer_history = customer is mapping %}
-<div class="ms-table-wrap" tabindex="0" role="region" aria-label="Tickets table">
-<table class="ms-table ms-table--ruled ms-table--link-rows"><caption class="ms-sr-only">Tickets</caption>
-<thead><tr><th scope="col">ID</th><th scope="col">Brand</th><th scope="col">Model</th><th scope="col">Device type</th><th scope="col">Customer</th><th scope="col"{% if not customer_history %} class="ticket-status-column"{% endif %}>Status</th>{% if customer_history %}<th scope="col" class="ms-numeric">Total</th>{% endif %}</tr></thead>
+<div class="ms-table-wrap" tabindex="0" role="region" aria-label="Repairs table">
+<table class="ms-table ms-table--ruled ms-table--link-rows"><caption class="ms-sr-only">Repairs</caption>
+<thead><tr><th scope="col">ID</th><th scope="col">Device</th><th scope="col">Customer</th><th scope="col"{% if not customer_history %} class="ticket-status-column"{% endif %}>Status</th>{% if customer_history %}<th scope="col" class="ms-numeric">Total</th>{% endif %}</tr></thead>
 <tbody>{% for t in tickets %}<tr>
-<td><a class="ms-row-link" href="/tickets/{{ t.id }}{% if queue_url %}?back={{ queue_url|urlencode }}{% endif %}">{{ t.id }}</a></td>
-<td>{{ t.brand or "" }}</td><td>{{ t.model or "" }}</td><td>{{ t.device_type or "" }}</td>
+<td><a class="ms-row-link ms-underline" href="/tickets/{{ t.id }}{% if queue_url %}?back={{ queue_url|urlencode }}{% endif %}">#{{ t.id }}</a></td>
+{% set device = [t.brand, t.model]|select|join(' ') %}
+<td class="repair-device">{{ device or t.device_type or '—' }}{% if device and t.device_type %}<span class="repair-row-meta">{{ t.device_type }}</span>{% endif %}</td>
 <td>{{ t.customer_name or "(anonymized)" }}</td>
 {% if customer_history %}
-<td><span class="ms-badge">{{ "closed" if t.closed else "open" }}</span>{% if t.closed %} <span class="ms-badge ms-badge--{{ "success" if t.paid else "warning" }}">{{ "paid" if t.paid else "unpaid" }}</span>{% endif %}{% if t.picked_up %} <span class="ms-badge ms-badge--success">picked up</span>{% endif %}</td>
+<td><span class="ms-badge status-{{ 'closed' if t.closed else 'open' }}">{{ "Closed" if t.closed else "Open" }}</span>{% if t.closed %} <span class="ms-badge{% if not t.paid %} status-due{% endif %}">{{ "Paid" if t.paid else "Unpaid" }}</span>{% endif %}{% if t.picked_up %} <span class="ms-badge">Picked up</span>{% endif %}</td>
 <td class="ms-numeric">{{ (t.parts_cents + t.repair_cents)|cents }}</td>
 {% else %}
 <td class="ticket-status-column">
 {% if not t.closed %}
-<span class="ms-badge ticket-status">Open</span>
+<span class="ms-badge status-open ticket-status">Open</span>
 {% elif not t.picked_up %}
 <span class="ms-badge ticket-status">Awaiting pickup</span>
 {% elif not t.paid %}
-<span class="ms-badge ms-badge--warning ticket-status">Payment due</span>
+<span class="ms-badge status-due ticket-status">Payment due</span>
 {% else %}
-<span class="ms-badge ms-badge--success ticket-status">Complete</span>
+<span class="ms-badge status-closed ticket-status">Complete</span>
 {% endif %}
 </td>
 {% endif %}
 </tr>{% endfor %}</tbody>
 </table></div>
-{% else %}<div class="ms-panel__body"><p class="ms-empty">{% if customer is mapping %}No repairs for this customer yet.{% else %}No tickets match. <a href="/tickets/">Clear filters</a> or <a href="/tickets/new">add a repair</a>.{% endif %}</p></div>{% endif %}
+{% else %}<div class="ms-panel__body"><p class="ms-empty">{% if customer is mapping %}No repairs for this customer yet.{% else %}No repairs match. <a href="/tickets/">Clear filters</a> or <a href="/tickets/new">add a repair</a>.{% endif %}</p></div>{% endif %}

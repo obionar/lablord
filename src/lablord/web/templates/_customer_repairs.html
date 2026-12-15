@@ -3,9 +3,11 @@
 <div role="alert">{% with notice=cascade_notice %}{% include "_notice.html" %}{% endwith %}</div>
 {% endif %}
 <section class="ms-panel ms-table-window">
-<div class="ms-panel__header"><h2>Repairs <span class="ms-muted">({{ tickets|length }}{% if truncated %}+{% endif %})</span></h2></div>
+<div class="ms-panel__header">
+<h2>Repairs <span class="ms-muted">({{ tickets|length }}{% if truncated %}+{% endif %})</span></h2>
+<a class="ms-underline" href="/tickets/new?customer={{ customer.id }}">New repair</a>
+</div>
 {% include "_tickets_table.html" %}
-<div class="ms-panel__body"><a class="ms-button ms-button--primary" href="/tickets/new?customer={{ customer.id }}">New repair</a></div>
 </section>
 <section class="ms-section">
 <details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete customer…</summary>

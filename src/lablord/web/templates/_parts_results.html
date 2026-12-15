@@ -1,2 +1,5 @@
+<section id="parts-results" class="ms-panel ms-table-window">
 <div class="ms-panel__header"><h2>Parts <span class="ms-muted">({{ parts|length }}{% if truncated %}+{% endif %})</span></h2><a class="ms-underline" href="/parts/new">New part</a></div>
 {% include "_parts_table.html" %}
+</section>
+<p id="parts-status" class="ms-sr-only" role="status" aria-live="polite">Parts shown: {{ parts|length }}{% if truncated %}+{% endif %}.</p>

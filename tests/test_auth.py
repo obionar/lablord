@@ -1,19 +1,14 @@
 import re
-import tempfile
-import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from lablord import db, operator
 from lablord.web.app import create_app
-from test_inventory_web import Client
+from helpers import Client, Scratch
 
 
-class Auth(unittest.TestCase):
+class Auth(Scratch):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = tmp.name
+        super().setUp()
         db.connect(self.root).close()
         self.app = create_app(self.root)
         self.client = Client(self.app)
@@ -21,6 +16,19 @@ class Auth(unittest.TestCase):
     def test_unconfigured_store_fails_closed(self):
         self.assertEqual(self.client.get("/")[0], 503)
         self.assertEqual(self.client.get("/login")[0], 503)
+
+    def test_only_loopback_hosts_are_allowed(self):
+        for host in ("127.0.0.1:8001", "localhost:8001", "LOCALHOST:8001", "[::1]:8001", "::1"):
+            self.assertEqual(self.client.get("/", host=host)[0], 503, host)
+        for host in ("evil.example", "[::1]:8001.evil", "127.0.0.1:abc", "localhost:"):
+            self.assertEqual(self.client.get("/", host=host)[0], 403, host)
+
+    def test_origin_and_fetch_site_checked_before_login(self):
+        for headers in ({"Origin": "http://evil.example"}, {"Sec-Fetch-Site": "cross-site"},
+                        {"Origin": "http://127.0.0.1:9999"}, {"Origin": "http://localhost:8001"}):
+            self.assertEqual(self.client.post("/parts/new", headers=headers)[0], 403, headers)
+        same = {"Origin": "http://127.0.0.1:8001", "Sec-Fetch-Site": "same-origin"}
+        self.assertEqual(self.client.post("/parts/new", headers=same)[0], 503)
 
     def test_demo_credentials_do_not_configure_normal_serve(self):
         c = Client(create_app(self.root, demo=True))
@@ -32,7 +40,7 @@ class Auth(unittest.TestCase):
         self.assertEqual(status, 303)
         c.cookie = headers["set-cookie"].split(";")[0]
         self.assertEqual(c.get("/profile")[0], 200)
-        self.assertFalse((Path(self.root) / operator.FILENAME).exists())
+        self.assertFalse((self.root / operator.FILENAME).exists())
         self.assertEqual(self.client.get("/login")[0], 503)
 
     def test_setup_reset_and_logout(self):
@@ -66,7 +74,7 @@ class Auth(unittest.TestCase):
         self.assertEqual(c.get("/logout")[0], 405)
         c.application = create_app(self.root)
         self.assertEqual(c.get("/session")[0], 401)
-        path = Path(self.root) / operator.FILENAME
+        path = self.root / operator.FILENAME
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("synthetic test password", path.read_text())
         path.chmod(0o644)
@@ -75,9 +83,7 @@ class Auth(unittest.TestCase):
     def test_second_login_page_does_not_invalidate_first_form(self):
         operator.save(self.root, "desk", "synthetic test password")
         c = self.client
-        _, headers, page = c.get("/login")
-        c.cookie = headers["set-cookie"].split(";")[0]
-        token, = re.findall(r'name="_csrf" value="([^"]+)"', page)
+        token = c.login_form()
         _, headers, _ = c.get("/login")
         c.cookie = headers.get("set-cookie", c.cookie).split(";")[0]
         self.assertEqual(c.post("/login", {"_csrf": token, "username": "desk", "password": "synthetic test password"})[0], 303)
@@ -86,30 +92,26 @@ class Auth(unittest.TestCase):
         operator.save(self.root, "desk", "synthetic test password")
         c = self.client
         for expected in [401] * 5 + [429]:
-            _, headers, body = c.get("/login")
-            c.cookie = headers["set-cookie"].split(";")[0]
-            token = re.search(r'name="_csrf" value="([^"]+)"', body)[1]
+            token = c.login_form()
             self.assertEqual(c.post("/login", {"_csrf": token, "username": "desk", "password": "wrong"})[0], expected)
         with patch("lablord.web.auth.time.monotonic", return_value=10**12):
             c.login()
         self.assertEqual(c.get("/profile")[0], 200)
 
     def test_invalid_operator(self):
-        path = Path(self.root) / operator.FILENAME
+        path = self.root / operator.FILENAME
         path.touch(mode=0o600)
         path.write_text('["desk", "' + ' ' * 32 + '", "' + ' ' * 64 + '"]')
         self.assertEqual(self.client.get("/login")[0], 503)
 
     def test_terminal_setup_and_password_change(self):
-        from lablord import cli
-        args = ["--data-dir", self.root, "auth"]
         with patch("sys.stdin.isatty", return_value=False):
-            self.assertEqual(cli.main(args + ["setup"]), 1)
+            self.command("auth", "setup", status=1)
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="desk"), \
                 patch("getpass.getpass", return_value="synthetic test password"):
-            self.assertEqual(cli.main(args + ["setup"]), 0)
+            self.command("auth", "setup")
             self.client.login()
-            self.assertEqual(cli.main(args + ["passwd"]), 0)
+            self.command("auth", "passwd")
         self.assertEqual(self.client.get("/session")[0], 401)
 
     def test_no_js_submission_and_login_cookie(self):

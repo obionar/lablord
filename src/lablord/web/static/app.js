@@ -12,14 +12,21 @@ document.addEventListener("htmx:beforeRequest", function (e) {
   var f = e.detail.elt.closest && e.detail.elt.closest("form");
   if (!f) return;
   f.setAttribute("aria-busy", "true");
-  f.querySelectorAll("button[type=submit]").forEach(function (b) { b.disabled = true; });
+  f.querySelectorAll("button[type=submit]:enabled").forEach(function (b) {
+    b.dataset.busy = "";
+    b.disabled = true;
+  });
 });
 document.addEventListener("htmx:afterRequest", function (e) {
   var f = e.detail.elt.closest && e.detail.elt.closest("form");
   if (!f) return;
   f.removeAttribute("aria-busy");
   if (f.id === "repair-work") f.inert = false;
-  f.querySelectorAll("button[type=submit]").forEach(function (b) { b.disabled = false; });
+  f.querySelectorAll("button[data-busy]").forEach(function (b) {
+    delete b.dataset.busy;
+    b.disabled = false;
+  });
+  refreshSaves(f);
 });
 document.addEventListener("htmx:beforeSend", function (e) {
   if (e.detail.elt.id === "repair-work") e.detail.elt.inert = true;
@@ -31,25 +38,67 @@ document.addEventListener("keydown", function (e) {
   var q = document.getElementById("q");
   if (q) { e.preventDefault(); q.focus(); }
 });
-document.addEventListener("input", function (e) {
-  if (e.target.matches("textarea.ms-autofit")) { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; }
-  if (e.target.dataset.filterSelect) {
-    var picker = document.getElementById(e.target.dataset.filterSelect);
-    var fold = function (text) { return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase(); };
-    var terms = fold(e.target.value.trim()).split(/\s+/);
-    for (var option of picker.options) {
-      var label = fold(option.textContent);
-      option.hidden = !!option.value && !option.selected && !terms.every(function (term) {
-        return label.includes(term) || (/^[\d-]+$/.test(term) &&
-          label.replace(/\D/g, "").includes(term.replace(/\D/g, "")));
-      });
-    }
-    for (var group of picker.querySelectorAll("optgroup")) {
-      group.hidden = Array.from(group.children).every(function (option) { return option.hidden; });
-    }
+function autofit(el) {
+  el.style.height = "auto";
+  el.style.height = el.scrollHeight + "px";
+}
+
+function fold(text) {
+  return text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+// Options are replaced as a unit on a swap. Index them only when someone searches.
+const pickerLabels = new WeakMap();
+function filterPicker(input) {
+  const picker = document.getElementById(input.dataset.filterSelect);
+  if (!pickerLabels.has(picker)) {
+    pickerLabels.set(picker, Array.from(picker.options, option => [option, fold(option.textContent)]));
   }
-  if (e.target.id !== "parts" && e.target.id !== "repair") return;
-  showPricePreview();
+  const terms = fold(input.value.trim()).split(/\s+/);
+  for (const [option, label] of pickerLabels.get(picker)) {
+    const hidden = !!option.value && !option.selected && !terms.every(term =>
+      label.includes(term) || (/^[\d-]+$/.test(term) && label.replace(/\D/g, "").includes(term.replace(/\D/g, ""))));
+    if (option.hidden !== hidden) option.hidden = hidden;
+  }
+  for (const group of picker.querySelectorAll("optgroup")) {
+    group.hidden = !group.querySelector("option:not([hidden])");
+  }
+}
+
+// A server-rendered draft can differ from the saved value even on first display.
+function hasEdits(group) {
+  const saved = JSON.parse(group.dataset.save || "{}");
+  return Array.from(group.querySelectorAll("input:not([type=hidden]), textarea, select")).some(field => {
+    if (Object.hasOwn(saved, field.name)) {
+      return field.value !== String(saved[field.name] ?? "").replace(/\r\n?/g, "\n");
+    }
+    if (field.tagName === "SELECT") {
+      const initial = field.querySelector("option[selected]") || field.options[0];
+      return field.value !== initial.value;
+    }
+    return field.value !== field.defaultValue;
+  });
+}
+function refreshSave(group) {
+  const button = group.querySelector("button[type=submit]");
+  button.disabled = button.form.hasAttribute("aria-busy") || !hasEdits(group);
+}
+function refreshSaves(root) {
+  if (root.matches?.("[data-save]")) refreshSave(root);
+  root.querySelectorAll("[data-save]").forEach(refreshSave);
+}
+function fieldChanged({target}) {
+  const group = target.closest("[data-save]");
+  if (group) refreshSave(group);
+}
+document.addEventListener("input", fieldChanged);
+document.addEventListener("change", fieldChanged);
+window.addEventListener("pageshow", () => refreshSaves(document));
+
+document.addEventListener("input", function ({target}) {
+  if (target.matches("textarea.ms-autofit")) autofit(target);
+  if (target.dataset.filterSelect) filterPicker(target);
+  if (target.id === "parts" || target.id === "repair") showPricePreview();
 });
 function showPricePreview() {
   var p = document.getElementById("parts"), r = document.getElementById("repair"), t = document.getElementById("total");
@@ -62,14 +111,17 @@ function showPricePreview() {
     return n <= 9223372036854775807n ? n : null;
   }
   var a = cents(p.value), b = cents(r.value);
-  t.parentElement.hidden = a === null || b === null;
-  if (!t.parentElement.hidden) {
-    var sum = a + b;
-    t.value = String(sum / 100n) + "." + String(sum % 100n).padStart(2, "0");
+  if (a === null || b === null) {
+    t.parentElement.hidden = true;
+    return;
   }
+  var sum = a + b;
+  t.value = String(sum / 100n) + "." + String(sum % 100n).padStart(2, "0");
+  t.parentElement.hidden = t.value === document.getElementById("saved-total").value;
 }
 function prepareRepairUI() {
-  document.querySelectorAll("textarea.ms-autofit").forEach(function (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + "px"; });
+  refreshSaves(document);
+  document.querySelectorAll("textarea.ms-autofit").forEach(autofit);
   document.querySelectorAll(".js-picker[hidden]").forEach(function (el) { el.hidden = false; });
   document.querySelectorAll("time[data-local-time]").forEach(function (time) {
     var date = new Date(time.dateTime);
@@ -80,12 +132,40 @@ function prepareRepairUI() {
 document.addEventListener("DOMContentLoaded", prepareRepairUI);
 document.addEventListener("htmx:afterSwap", prepareRepairUI);
 
-const account = document.getElementById("account");
-if (account) {
+const toggle = document.getElementById("nav-toggle");
+if (toggle) {
+  const account = document.getElementById("account");
+  const desktop = matchMedia("(min-width: 48rem)");
+  function setNavigation(expanded) {
+    account.open = false;
+    toggle.setAttribute("aria-expanded", expanded);
+    toggle.title = desktop.matches ? (expanded ? "Collapse sidebar" : "Expand sidebar")
+                                   : (expanded ? "Close menu" : "Open menu");
+    toggle.setAttribute("aria-label", toggle.title);
+  }
+  function restoreNavigation() {
+    let collapsed = false;
+    try { collapsed = localStorage.getItem("sidebar") === "collapsed"; } catch (_) {}
+    setNavigation(desktop.matches && !collapsed);
+  }
+  restoreNavigation();
+  toggle.hidden = false;
+  desktop.addEventListener("change", restoreNavigation);
+  toggle.addEventListener("click", () => {
+    const expanded = toggle.getAttribute("aria-expanded") !== "true";
+    setNavigation(expanded);
+    if (desktop.matches) {
+      try { localStorage.setItem("sidebar", expanded ? "expanded" : "collapsed"); } catch (_) {}
+    }
+  });
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && account.open) {
+    if (event.key !== "Escape") return;
+    if (account.open) {
       account.open = false;
       account.querySelector("summary").focus();
+    } else if (!desktop.matches && toggle.getAttribute("aria-expanded") === "true") {
+      setNavigation(false);
+      toggle.focus();
     }
   });
   document.addEventListener("click", event => {

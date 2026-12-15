@@ -2,6 +2,6 @@
 <td><a href="/parts/{{ p.id }}">{{ p.name }}</a>{% if p.value or p.package %}<span class="ms-part-meta">{{ [p.value, p.package]|select|join(' · ') }}</span>{% endif %}</td>
 <td>{{ p.category_name or "—" }}</td>
 <td>{{ p.location_name or "—" }}</td>
-<td class="ms-numeric"><span class="ms-qty">{{ p.quantity }}</span>{% if p.quantity == 0 %} <span class="ms-qty-out">out</span>{% endif %}</td>
+<td class="ms-numeric">{% if p.quantity == 0 %}<span class="ms-qty-out">out</span> {% endif %}<span class="ms-qty">{{ p.quantity }}</span></td>
 <td><form method="post" action="/parts/{{ p.id }}/adjust" class="ms-row-actions" hx-post="/parts/{{ p.id }}/adjust" hx-target="closest tr" hx-swap="outerHTML"><input type="hidden" name="_csrf" value="{{ csrf }}"><input type="hidden" name="return_to" value="{{ return_to }}"><button id="part-{{ p.id }}-dec" class="ms-button ms-button--small" type="submit" name="delta" value="-1" aria-label="Remove one {{ p.name }}" {% if p.quantity == 0 %}disabled{% endif %}>−1</button><button id="part-{{ p.id }}-inc" class="ms-button ms-button--small" type="submit" name="delta" value="1" aria-label="Add one {{ p.name }}">+1</button></form></td>
 </tr>

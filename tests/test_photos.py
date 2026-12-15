@@ -1,21 +1,15 @@
 import io
-import tempfile
-import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image
 
-from lablord import core, db, inventory, photos
+from lablord import core, db, inventory, photos, seed
+from helpers import Store
 
 
-class Photos(unittest.TestCase):
+class Photos(Store):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.con = db.connect(self.root)
-        self.addCleanup(self.con.close)
+        super().setUp()
         self.cid = core.add_customer(self.con, "Lee")
         self.tid = core.create_ticket(self.con, self.cid)
 
@@ -56,11 +50,45 @@ class Photos(unittest.TestCase):
 
     def test_force_cannot_orphan_photos(self):
         row = photos.add_photo(self.con, self.tid, io.BytesIO(self.image()), "final")
+        with self.assertRaises(core.RuleError):
+            seed.seed(self.con, force=True)
         with self.assertRaisesRegex(RuntimeError, "photos"):
             db.initialize(self.root, overwrite=True)
         con = db.connect(self.root, create=False)
         self.addCleanup(con.close)
         self.assertEqual(photos.list_photos(con, self.tid), [row])
+
+    def test_cascade_rejects_replaced_photo(self):
+        row = photos.add_photo(self.con, self.tid, io.BytesIO(self.image()), "intake")
+        _, before = core.customer_cascade_scope(self.con, self.cid)
+        photos.delete_photo(self.con, self.tid, row["id"], photos.snapshot(row))
+        photos.add_photo(self.con, self.tid, io.BytesIO(self.image()), "final")
+        with self.assertRaises(core.RuleError):
+            core.delete_customer(self.con, self.cid, cascade=True, expected_cascade=before)
+        self.assertEqual(core.get_ticket(self.con, self.tid)["customer_id"], self.cid)
+
+    def test_cli_ticket_deletion_requires_current_photo_review(self):
+        row = photos.add_photo(self.con, self.tid, io.BytesIO(self.image()), "intake")
+        args = ("tickets", "delete", str(self.tid), "--yes")
+        self.command(*args, status=1)
+        before = self.cli_json("tickets", "show", str(self.tid))
+        self.assertEqual(before["photo_count"], 1)
+        photos.edit_photo(self.con, self.tid, row["id"], "intake", "changed", photos.snapshot(row))
+        self.command(*args, "--expected-photos", before["photo_snapshot"], status=1)
+        current = self.cli_json("tickets", "show", str(self.tid))
+        self.command(*args, "--expected-photos", current["photo_snapshot"])
+        self.assertEqual(self.con.execute("SELECT count(*) FROM ticket_photos").fetchone()[0], 0)
+
+    def test_cli_customer_unlink_preserves_photos_after_review(self):
+        row = photos.add_photo(self.con, self.tid, io.BytesIO(self.image()), "intake")
+        details = self.cli_json("customers", "show", str(self.cid))
+        self.assertEqual(details["photo_count"], 1)
+        args = ("customers", "delete", str(self.cid), "--yes")
+        self.command(*args, status=1)
+        self.command(*args, "--expected-cascade", details["cascade_snapshot"])
+        self.assertIsNone(core.get_ticket(self.con, self.tid)["customer_id"])
+        self.assertEqual(photos.list_photos(self.con, self.tid), [row])
+        self.assertTrue(photos.path_for(self.con, row).is_file())
 
     def test_reject_invalid_upload_before_writes(self):
         for data, stage, caption in [(b"bad", "other", ""), (self.image("GIF"), "other", ""),

@@ -34,7 +34,7 @@
       if (before !== swaps || current !== form() || current.inert || document.hidden) return;
       const changed = Object.entries(latest).some(([name, value]) => current.elements[name]?.value !== value);
       if (missing || changed) {
-        const text = missing ? "This ticket was deleted elsewhere." : "Ticket updated elsewhere.";
+        const text = missing ? "This repair was deleted elsewhere." : "Repair updated elsewhere.";
         if (message.textContent !== text) message.textContent = text;
         if (status.textContent !== text) status.textContent = text;
       } else {
@@ -51,7 +51,7 @@
 
   document.getElementById("ticket-update-reload").addEventListener("click", () => {
     const current = form();
-    if (!current || current.inert || (edited && !window.confirm("Reload the ticket and discard any unsaved edits?"))) return;
+    if (!current || current.inert || (edited && !window.confirm("Reload the repair and discard any unsaved edits?"))) return;
     const url = new URL(current.getAttribute("action"), window.location.origin);
     const back = current.elements.back.value;
     if (back !== "/tickets/") url.searchParams.set("back", back);

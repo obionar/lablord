@@ -5,13 +5,13 @@ import re
 from PIL import Image
 
 from lablord import core
-from test_inventory_web import Base, Client
+from helpers import Client, WebCase
 
 
 URL = "/tickets/1/photos"
 
 
-class PhotoWeb(Base):
+class PhotoWeb(WebCase):
     def test_gallery_and_dedicated_page(self):
         status, _, page = self.get(URL)
         self.assertEqual(status, 200)
@@ -23,6 +23,7 @@ class PhotoWeb(Base):
         self.assertIn('form="delete-repair"', repair)
         self.assertNotIn('photo-upload', repair.split('id="repair-work"')[1].split('</form>')[0])
         self.assertEqual(self.get("/tickets/999/photos")[0], 404)
+
     def image(self, color="blue"):
         data = io.BytesIO()
         Image.new("RGB", (6, 8), color).save(data, "PNG")
@@ -74,6 +75,7 @@ class PhotoWeb(Base):
         self.assertEqual(self.upload(*([self.image()] * 5))[0], 400)
         self.assertEqual(self.upload()[0], 400)
         self.assertEqual(self.con.execute("SELECT count(*) FROM ticket_photos").fetchone()[0], 0)
+
     def test_private_files_and_review(self):
         data = self.image()
         self.assertEqual(self.upload(data, self.image("red"))[0], 200)
@@ -101,6 +103,7 @@ class PhotoWeb(Base):
         self.assertIn("Previous", self.get(URL + "/view?photo=2")[2])
         page = self.get("/tickets/1")[2]
         self.assertNotIn("café", page.split('class="repair-print"')[1].split('</article>')[0])
+
     def test_edit_snapshot_and_explicit_deletion(self):
         page = self.upload(self.image())[2]
         self.assertIn('name="expected"', page)
@@ -126,6 +129,7 @@ class PhotoWeb(Base):
         self.assertEqual(self.post(delete, dict(confirm="yes", expected=current))[0], 200)
         self.assertEqual(core.ticket_photo_scope(self.con, 1), (0, ""))
         self.assertEqual(self.get(URL + "/1/original")[0], 404)
+
     def test_bad_session_origin_and_request_limit(self):
         self.assertEqual(self.post(URL, headers={"Origin": "http://elsewhere.test"})[0], 403)
         self.assertEqual(Client(self.app).post(URL)[0], 401)
@@ -147,3 +151,8 @@ class PhotoWeb(Base):
         self.assertIn("html", result)
         self.assertIn(core.ticket_photo_scope(self.con, 1)[1], result["html"])
         self.assertEqual(result["count"], 1)
+
+    def test_photo_intake_redirect(self):
+        status, headers, _ = self.post("/tickets/new", {"customer": "1", "add_photos": "1"})
+        self.assertEqual(status, 303)
+        self.assertRegex(headers["location"], r"^/tickets/[0-9]+/photos")

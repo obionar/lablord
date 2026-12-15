@@ -3,21 +3,20 @@ import io
 import shutil
 import json
 import sqlite3
-import tempfile
-import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from lablord import backup, db, photos, seed
+from lablord import backup, core, db, export, photos, seed
+from helpers import Scratch, Seeded
 
 
-class Backup(unittest.TestCase):
+class Backup(Scratch):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.store = root / "store"
-        self.archive = root / "archive"
-        self.target = root / "restored"
+        super().setUp()
+        self.store = self.live
+        self.archive = self.root / "archive"
+        self.target = self.root / "restored"
         self.con = self.enterContext(closing(db.connect(self.store)))
         seed.seed(self.con)
 
@@ -77,8 +76,9 @@ class Backup(unittest.TestCase):
 
     def test_restore_rebuilds_both_sizes_and_preserves_links(self):
         photo = self.original()
-        backup.create(self.con, self.archive)
-        backup.restore(self.archive, self.target)
+        self.assertEqual(self.run_cli("backup", str(self.archive))[0], 0)
+        self.assertEqual(self.run_cli("restore", str(self.archive), "--to", str(self.target))[0], 0)
+        self.assertEqual(self.run_cli("restore", str(self.archive), "--to", str(self.store))[0], 1)
         self.assertEqual((self.target / photo).read_bytes(), (self.store / photo).read_bytes())
         for kind in ("preview", "thumb"):
             self.assertTrue(any((self.target / "photos" / kind).iterdir()))
@@ -149,3 +149,69 @@ class Backup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "manifest"):
             backup.restore(self.archive, self.target)
         self.assertFalse(self.target.exists())
+
+
+class Export(Seeded):
+    def add_photo_metadata(self):
+        with db.transaction(self.con):
+            self.con.execute("""INSERT INTO ticket_photos
+                (ticket_id, stage, caption, uploaded_at, storage_key, mime, size_bytes, sha256)
+                VALUES (1, 'intake', 'board', datetime('now'), ?, 'image/png', 123, ?)""",
+                ("a" * 32, "b" * 64))
+
+    def test_json_preserves_every_table_including_photo_metadata(self):
+        self.add_photo_metadata()
+        out = self.root / "backup.json"
+        self.command("export", "--out", str(out))
+        self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        data = json.loads(out.read_text())
+        self.assertEqual(data["schema_version"], db.SCHEMA_VERSION)
+        tables = self.con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        for (table,) in tables:
+            rows = self.con.execute(f"SELECT * FROM {table}")
+            self.assertCountEqual(data[table], [dict(row) for row in rows], table)
+
+    def test_sql_restores_data_and_retired_ids(self):
+        self.add_photo_metadata()
+        retired = core.add_customer(self.con, "Deleted")
+        core.delete_customer(self.con, retired)
+        out = self.root / "x.sql"
+        self.command("export", "--out", str(out))
+        text = out.read_text()
+        transaction, _, _ = text.rpartition("COMMIT;")
+        self.assertIn(f"PRAGMA user_version={db.SCHEMA_VERSION};", transaction)
+        for enabled in (0, 1):
+            with self.subTest(foreign_keys=enabled):
+                con = sqlite3.connect(":memory:")
+                self.addCleanup(con.close)
+                con.execute(f"PRAGMA foreign_keys={enabled}")
+                con.executescript(text)
+                self.assertEqual(con.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+                self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(con.execute("PRAGMA foreign_key_check").fetchall(), [])
+                for table, order in export.TABLES:
+                    sql = f"SELECT * FROM {table} ORDER BY {order}"
+                    self.assertEqual(con.execute(sql).fetchall(), [tuple(row) for row in self.con.execute(sql)])
+                self.assertGreater(core.add_customer(con, "New"), retired)
+
+    def test_export_refuses_live_database(self):
+        error = self.command("export", "--out", str(self.root / db.FILENAME), status=1)
+        self.assertIn("refusing to overwrite the live database", error)
+        self.assertEqual(len(self.cli_json("tickets", "list")), 6)
+
+    def test_export_refuses_an_existing_output(self):
+        out = self.root / "x.json"
+        out.write_text("old")
+        with self.assertRaises(FileExistsError):
+            export.export(self.con, str(out))
+        self.assertEqual(out.read_text(), "old")
+        self.assertFalse(list(self.root.glob(".x.json.*.tmp")))
+
+    def test_sql_export_refuses_nul_without_replacing_backup(self):
+        core.add_customer(self.con, "A", notes="before\0after")
+        path = self.root / "backup.sql"
+        path.write_text("previous")
+        with self.assertRaisesRegex(ValueError, "zero byte"):
+            export.export(self.con, path)
+        self.assertEqual(path.read_text(), "previous")

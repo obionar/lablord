@@ -9,14 +9,15 @@ def _customer(con, cid):
     return dict(row)
 
 
-def customers_from_query(con, render, query):
+def customers_from_query(con, render, query, partial=False):
     notice = _notice("success", "Saved.") if query.get("saved") else None
-    return page_customers(con, render, query.get("q", ""), notice)
+    return page_customers(con, render, query.get("q", ""), notice, partial=partial)
 
 
-def page_customers(con, render, q="", notice=None):
+def page_customers(con, render, q="", notice=None, *, partial=False):
     rows, truncated = _capped(core.list_customers(con, q or None, limit=501))
-    return Result(200, render("customers_list.html", customers=rows, q=q, notice=notice, truncated=truncated))
+    template = "_customers_results.html" if partial else "customers_list.html"
+    return Result(200, render(template, customers=rows, q=q, notice=notice, truncated=truncated))
 
 
 def page_customer_new(con, render):
@@ -28,7 +29,7 @@ def _customer_repairs(con, cid):
     with db.transaction(con, immediate=False):
         customer = _customer(con, cid)
         tickets, truncated = _capped(core.list_tickets(con, customer_id=cid, limit=501))
-        cascade_count, cascade_snapshot, photo_count = core.customer_delete_scope(con, cid)
+        cascade_count, cascade_snapshot, photo_count = core.customer_delete_scope(con, cid, None if truncated else tickets)
     return dict(customer=customer, tickets=tickets, truncated=truncated,
                 cascade_count=cascade_count, cascade_snapshot=cascade_snapshot, photo_count=photo_count,
                 delete_store=db.store_generation(con))

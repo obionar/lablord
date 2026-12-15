@@ -108,8 +108,7 @@
     if (result.html) {
       // Keep other photo drafts with their original stale-edit tokens.
       const drafts = [...list.querySelectorAll('form[action$="/edit"]')].filter(other =>
-        other.parentElement !== form.closest(".photo-tools") && (other.elements.caption.value !== other.elements.caption.defaultValue ||
-          !other.elements.stage.selectedOptions[0].defaultSelected));
+        other.parentElement !== form.closest(".photo-tools") && hasEdits(other));
       list.innerHTML = result.html;
       for (const draft of drafts) {
         const saved = list.querySelector(`form[action="${draft.getAttribute("action")}"]`);
@@ -121,6 +120,7 @@
         }
       }
       count.textContent = result.count;
+      refreshSaves(list);
       prepare();
     }
     return result;

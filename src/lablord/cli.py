@@ -2,11 +2,9 @@ import argparse
 import json
 import sqlite3
 import sys
-import threading
-import webbrowser
 from pathlib import Path
 
-from . import core, db, export, inventory, money, seed, service
+from . import core, db, inventory, money
 
 
 def _rows(rows):
@@ -91,6 +89,34 @@ def _port(value):
     return port
 
 
+PART_FIELDS = ("name", "category", "location", "value", "package", "notes", "datasheet_url")
+
+
+def _record_commands(sub, name, fields):
+    group = sub.add_parser(name).add_subparsers(dest="action", required=True)
+    listing = group.add_parser("list")
+    add = group.add_parser("new" if name == "tickets" else "add")
+    show = group.add_parser("show")
+    edit = group.add_parser("edit")
+    delete = group.add_parser("delete")
+    for parser in (show, edit, delete):
+        parser.add_argument("id", type=int)
+    for parser in (listing, show):
+        parser.add_argument("--json", action="store_true")
+    delete.add_argument("--yes", action="store_true")
+    flags = {"reported_issue": "issue", "repair_report": "report", "datasheet_url": "datasheet"}
+    for field in fields:
+        flag = "--" + flags.get(field, field.replace("_", "-"))
+        edit.add_argument(flag, dest=field)
+        if field != "repair_report":
+            add.add_argument(flag, dest=field, required=field == "name")
+    return group, listing, add, edit, delete
+
+
+def _fields(args, names):
+    return {key: vars(args)[key] for key in names if vars(args).get(key) is not None}
+
+
 def _build_parser():
     from config import DEFAULT_PORT
 
@@ -99,41 +125,31 @@ def _build_parser():
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("auth", help="local browser credentials").add_argument("action", choices=("setup", "passwd"))
-    cust = sub.add_parser("customers").add_subparsers(dest="action", required=True)
-    p = cust.add_parser("list"); p.add_argument("--search"); p.add_argument("--json", action="store_true")
-    p = cust.add_parser("add"); p.add_argument("--name", required=True)
-    p.add_argument("--json", action="store_true")
-    for f in ("phone", "mail", "location", "notes"):
-        p.add_argument(f"--{f}")
-    p = cust.add_parser("show"); p.add_argument("id", type=int); p.add_argument("--json", action="store_true")
-    p = cust.add_parser("edit"); p.add_argument("id", type=int)
-    for f in ("name", "phone", "mail", "location", "notes"):
-        p.add_argument(f"--{f}")
-    p = cust.add_parser("delete"); p.add_argument("id", type=int); p.add_argument("--cascade", action="store_true"); p.add_argument("--yes", action="store_true")
-    p.add_argument("--expected-cascade", help="cascade_snapshot from customers show --json")
+    _, listing, add, _, delete = _record_commands(sub, "customers", core.CUSTOMER_FIELDS)
+    listing.add_argument("--search")
+    add.add_argument("--json", action="store_true")
+    delete.add_argument("--cascade", action="store_true")
+    delete.add_argument("--expected-cascade", help="cascade_snapshot from customers show --json")
 
-    tick = sub.add_parser("tickets").add_subparsers(dest="action", required=True)
-    p = tick.add_parser("list"); p.add_argument("--search"); p.add_argument("--status", choices=["open", "closed"])
-    pickup = p.add_mutually_exclusive_group()
+    tick, listing, new, edit, delete = _record_commands(sub, "tickets", core.TICKET_FIELDS)
+    listing.add_argument("--search")
+    listing.add_argument("--status", choices=["open", "closed"])
+    pickup = listing.add_mutually_exclusive_group()
     pickup.add_argument("--picked-up", action="store_true")
     pickup.add_argument("--awaiting-pickup", action="store_true", help="closed, not yet picked up")
-    p.add_argument("--unpaid", action="store_true")
-    p.add_argument("--customer", type=int); p.add_argument("--json", action="store_true")
-    p = tick.add_parser("new"); p.add_argument("--customer", type=int, required=True)
-    p.add_argument("--json", action="store_true")
-    for f in ("device-type", "brand", "model", "serial", "issue"):
-        p.add_argument(f"--{f}")
-    p = tick.add_parser("show"); p.add_argument("id", type=int); p.add_argument("--json", action="store_true")
-    p = tick.add_parser("edit"); p.add_argument("id", type=int)
-    for f in ("device-type", "brand", "model", "serial", "issue", "report"):
-        p.add_argument(f"--{f}")
-    p.add_argument("--parts"); p.add_argument("--repair")
-    p = tick.add_parser("set"); p.add_argument("id", type=int)
+    listing.add_argument("--unpaid", action="store_true")
+    listing.add_argument("--customer", type=int)
+    new.add_argument("--customer", type=int, required=True)
+    new.add_argument("--json", action="store_true")
+    edit.add_argument("--parts")
+    edit.add_argument("--repair")
+    delete.add_argument("--expected-photos", help="photo_snapshot from tickets show --json")
+    p = tick.add_parser("set")
+    p.add_argument("id", type=int)
     g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--status", choices=["open", "closed"]); g.add_argument("--picked-up", choices=["yes", "no"])
-    g.add_argument("--paid", choices=["yes", "no"]); g.add_argument("--repaired", choices=["yes", "no"])
-    p = tick.add_parser("delete"); p.add_argument("id", type=int); p.add_argument("--yes", action="store_true")
-    p.add_argument("--expected-photos", help="photo_snapshot from tickets show --json")
+    g.add_argument("--status", choices=["open", "closed"])
+    for field in core.TOGGLES:
+        g.add_argument("--" + field.replace("_", "-"), choices=["yes", "no"])
     tp = tick.add_parser("parts").add_subparsers(dest="parts_action", required=True)
     p = tp.add_parser("list"); p.add_argument("id", type=int); p.add_argument("--json", action="store_true")
     p = tp.add_parser("add"); p.add_argument("id", type=int); p.add_argument("--part", type=int, required=True); p.add_argument("--qty", type=int, default=1)
@@ -144,52 +160,19 @@ def _build_parser():
     p.add_argument("--qty", type=int, required=True)
     p.add_argument("--expected-qty", type=int, help="fail if the current line quantity differs")
 
-    parts = sub.add_parser("parts").add_subparsers(dest="action", required=True)
-    p = parts.add_parser("list")
+    parts, p, add, _, _ = _record_commands(sub, "parts", PART_FIELDS)
     p.add_argument("--search")
     p.add_argument("--category", help="category ID, name, id:ID, name:NAME, or 'none'")
     p.add_argument("--location", help="location ID, name, id:ID, name:NAME, or 'none'")
     p.add_argument("--stock", choices=["in", "out"])
     p.add_argument("--limit", type=int, default=200, help="0 means no limit")
-    p.add_argument("--json", action="store_true")
-    p = parts.add_parser("add")
-    p.add_argument("--name", required=True)
-    p.add_argument("--category", help="category ID, name, id:ID, name:NAME, or 'none'")
-    p.add_argument("--location", help="location ID, name, id:ID, name:NAME, or 'none'")
-    p.add_argument("--qty", type=int, default=0)
-    for f in ("value", "package", "notes", "datasheet"):
-        p.add_argument(f"--{f}")
-    p = parts.add_parser("show")
-    p.add_argument("id", type=int)
-    p.add_argument("--json", action="store_true")
-    p = parts.add_parser("edit")
-    p.add_argument("id", type=int)
-    for f in ("name", "category", "location", "value", "package", "notes", "datasheet"):
-        p.add_argument(f"--{f}")
+    add.add_argument("--qty", type=int, default=0)
     p = parts.add_parser("adjust")
     p.add_argument("id", type=int)
     p.add_argument("delta", type=int)
-    p = parts.add_parser("delete")
-    p.add_argument("id", type=int)
-    p.add_argument("--yes", action="store_true")
 
-    for name, label in (("categories", "Category"), ("locations", "Location")):
-        group = sub.add_parser(name).add_subparsers(dest="action", required=True)
-        p = group.add_parser("list")
-        p.add_argument("--json", action="store_true")
-        p = group.add_parser("add")
-        p.add_argument("--name", required=True)
-        p.add_argument("--notes")
-        p = group.add_parser("show")
-        p.add_argument("id", type=int)
-        p.add_argument("--json", action="store_true")
-        p = group.add_parser("edit")
-        p.add_argument("id", type=int)
-        p.add_argument("--name")
-        p.add_argument("--notes")
-        p = group.add_parser("delete")
-        p.add_argument("id", type=int)
-        p.add_argument("--yes", action="store_true")
+    for name in ("categories", "locations"):
+        _record_commands(sub, name, ("name", "notes"))
 
     p = sub.add_parser("stats"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("export", help="SQL or JSON, metadata only, not photo originals"); p.add_argument("--out")
@@ -243,7 +226,7 @@ def _dispatch(con, args):
             rows = _rows(core.list_customers(con, args.search))
             _emit(args, rows, lambda: "\n".join(map(_customer_line, rows)) or "(no customers)")
         elif action == "add":
-            cid = core.add_customer(con, args.name, phone=args.phone, mail=args.mail, location=args.location, notes=args.notes)
+            cid = core.add_customer(con, **_fields(args, core.CUSTOMER_FIELDS))
             _emit(args, {"id": cid}, lambda: f"customer {cid}")
         elif action == "show":
             c = dict(core.get_customer(con, args.id))
@@ -256,8 +239,7 @@ def _dispatch(con, args):
                 print("\nrepairs:")
                 print("\n".join(_ticket_line(t) for t in tickets) or "(none)")
         elif action == "edit":
-            fields = {f: getattr(args, f) for f in core.CUSTOMER_FIELDS if getattr(args, f) is not None}
-            core.edit_customer(con, args.id, **fields)
+            core.edit_customer(con, args.id, **_fields(args, core.CUSTOMER_FIELDS))
             print(f"customer {args.id} updated")
         elif action == "delete":
             customer = core.get_customer(con, args.id)
@@ -303,8 +285,7 @@ def _dispatch(con, args):
                          picked_up=picked_up, paid=0 if args.unpaid else None, customer_id=args.customer))
             _emit(args, rows, lambda: "\n".join(map(_ticket_line, rows)) or "(no tickets)")
         elif action == "new":
-            tid = core.create_ticket(con, args.customer, device_type=args.device_type, brand=args.brand,
-                                     model=args.model, serial=args.serial, reported_issue=args.issue)
+            tid = core.create_ticket(con, args.customer, **_fields(args, core.TICKET_FIELDS))
             _emit(args, {"id": tid}, lambda: f"ticket {tid}")
         elif action == "show":
             t = dict(core.get_ticket(con, args.id))
@@ -316,9 +297,7 @@ def _dispatch(con, args):
             else:
                 print("\n".join(f"{k}: {v}" for k, v in t.items()))
         elif action == "edit":
-            mapping = {"device_type": "device_type", "brand": "brand", "model": "model",
-                       "serial": "serial", "reported_issue": "issue", "repair_report": "report"}
-            fields = {col: getattr(args, attr) for col, attr in mapping.items() if getattr(args, attr) is not None}
+            fields = _fields(args, core.TICKET_FIELDS)
             change_prices = args.parts is not None or args.repair is not None
             if not fields and not change_prices:
                 raise ValueError("No fields to change.")
@@ -334,9 +313,8 @@ def _dispatch(con, args):
             if args.status:
                 core.set_status(con, args.id, args.status)
             else:
-                field = "picked_up" if args.picked_up else "paid" if args.paid else "repaired"
-                raw = args.picked_up or args.paid or args.repaired
-                core.set_toggle(con, args.id, field, 1 if raw == "yes" else 0)
+                field, raw = _fields(args, core.TOGGLES).popitem()
+                core.set_toggle(con, args.id, field, int(raw == "yes"))
             print(f"ticket {args.id} updated")
         elif action == "delete":
             ticket = core.get_ticket(con, args.id)
@@ -357,17 +335,12 @@ def _dispatch(con, args):
                                                    location=args.location, stock=args.stock, limit=limit))
             _emit(args, rows, lambda: _parts_table(rows) if rows else "(no parts)")
         elif action == "add":
-            cid = inventory.create_component(con, args.name, category=args.category, location=args.location,
-                                             quantity=args.qty, value=args.value, package=args.package,
-                                             notes=args.notes, datasheet_url=args.datasheet)
+            cid = inventory.create_component(con, quantity=args.qty, **_fields(args, PART_FIELDS))
             print(f"part {cid}")
         elif action == "show":
             _show_part(con, "components", args.id, args.json)
         elif action == "edit":
-            mapping = {"name": "name", "category": "category", "location": "location",
-                       "value": "value", "package": "package", "notes": "notes",
-                       "datasheet_url": "datasheet"}
-            changes = {col: getattr(args, attr) for col, attr in mapping.items() if getattr(args, attr) is not None}
+            changes = _fields(args, PART_FIELDS)
             if not changes:
                 raise inventory.ValidationError("No fields to change.")
             inventory.update_component(con, args.id, **changes)
@@ -397,7 +370,7 @@ def _dispatch(con, args):
         elif action == "show":
             _show_part(con, cmd, args.id, args.json)
         elif action == "edit":
-            changes = {k: getattr(args, k) for k in ("name", "notes") if getattr(args, k) is not None}
+            changes = _fields(args, ("name", "notes"))
             if not changes:
                 raise inventory.ValidationError("No fields to change.")
             edit_fn(con, args.id, **changes)
@@ -432,8 +405,10 @@ def _dispatch(con, args):
             photos.reconcile(con)
             print("Photo cleanup complete.")
     elif cmd == "export":
+        from . import export
         export.export(con, args.out)
     elif cmd == "seed":
+        from . import seed
         counts = seed.seed(con, force=args.force)
         print(f"seeded {counts['customers']} customers, {counts['tickets']} tickets, "
               f"{counts['categories']} categories, {counts['locations']} locations, {counts['components']} parts")
@@ -441,6 +416,8 @@ def _dispatch(con, args):
 
 
 def _init(args, data_dir):
+    from . import seed
+
     target = data_dir / db.FILENAME
     replacing = args.force and (target.exists() or target.is_symlink())
     if replacing and not _confirm(str(target), args, action="Replace"):
@@ -450,8 +427,10 @@ def _init(args, data_dir):
     return 0
 
 
-def _serve(args, data_dir, default_demo_data_dir):
+def _serve(args, data_dir):
+    import threading
     from tempfile import NamedTemporaryFile
+    from . import seed, service
 
     is_demo = args.cmd == "demo"
     target = data_dir / db.FILENAME
@@ -472,7 +451,7 @@ def _serve(args, data_dir, default_demo_data_dir):
                 raise
         else:
             print(f"initialized demo database at {path}")
-    if is_demo and (not default_demo_data_dir or data_dir != Path(default_demo_data_dir).resolve()):
+    if is_demo:
         # Never grant a public login to an arbitrary database passed to --data-dir.
         from contextlib import closing
         with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as check:
@@ -508,6 +487,8 @@ def _serve(args, data_dir, default_demo_data_dir):
 
 
 def _open_browser(url):
+    import webbrowser
+
     try:
         if webbrowser.open(url):
             return
@@ -517,6 +498,8 @@ def _open_browser(url):
 
 
 def _service(args, data_dir):
+    from . import service
+
     if args.service_action == "status":
         state = service.status(args.scope)
         _emit(args, state, lambda: "\n".join(f"{key.replace('_', ' ')}: {value if value is not None else 'unknown'}"
@@ -561,7 +544,7 @@ def main(argv=None, default_data_dir=None, default_demo_data_dir=None):
         if args.cmd == "init":
             return _init(args, data_dir)
         if args.cmd in ("demo", "serve"):
-            return _serve(args, data_dir, default_demo_data_dir)
+            return _serve(args, data_dir)
         if args.cmd == "service":
             return _service(args, data_dir)
 

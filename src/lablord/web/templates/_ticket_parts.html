@@ -19,20 +19,23 @@
 </table>
 </div>
 {% else %}<p class="ms-muted">No parts used yet.</p>{% endif %}
-{% if not locked %}
+{% if not locked and parts_catalog is none %}
+<button class="ms-button" type="submit" name="action" value="load-parts">Choose a part…</button>
+{% elif not locked %}
 <div class="ms-field js-picker" hidden><label class="ms-label" for="part-search">Search by name, value or package</label><input id="part-search" type="search" data-filter-select="part_id" autocomplete="off"></div>
 <div class="ms-cluster ms-cluster--end repair-part-inputs">
 <div class="ms-field"><label class="ms-label" for="part_id">Part</label>
 <select id="part_id" name="part_id">
 <option value="">Choose a part…</option>
-{% if selected_part and selected_part not in parts_catalog|map(attribute="id")|map("string") %}
-<option value="{{ selected_part }}" selected>Part #{{ selected_part }} is unavailable</option>
-{% endif %}
-{% for cat, rows in parts_catalog|groupby("category_name") %}
+{% set selection = namespace(found=false) %}
+{% for cat, options in parts_catalog %}
 <optgroup label="{{ cat }}">
-{% for p in rows %}<option value="{{ p.id }}" {% if selected_part == p.id|string %}selected{% endif %}>{{ [p.name, p.value, p.package, p.location_name]|select|join(' · ') }} ({{ p.quantity }} in stock)</option>{% endfor %}
+{% for id, label in options %}<option value="{{ id }}" {% if selected_part == id %}selected{% set selection.found = true %}{% endif %}>{{ label }}</option>{% endfor %}
 </optgroup>
 {% endfor %}
+{% if selected_part and not selection.found %}
+<option value="{{ selected_part }}" selected>Part #{{ selected_part }} is unavailable</option>
+{% endif %}
 </select></div>
 <div class="ms-field"><label class="ms-label" for="qty">Quantity</label><input id="qty" name="qty" type="number" min="1" step="1" value="{{ part_qty }}"></div>
 <button id="add-repair-part" class="ms-button" type="submit" name="action" value="add-part">Add part</button>

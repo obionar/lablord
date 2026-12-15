@@ -133,6 +133,8 @@ PRAGMA user_version=3;
 def fold(s):
     if s is None:
         return None
+    if s.isascii():
+        return s.lower()
     s = unicodedata.normalize("NFKD", s.casefold())
     return "".join(c for c in s if not unicodedata.combining(c))
 

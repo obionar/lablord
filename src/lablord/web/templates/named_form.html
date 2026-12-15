@@ -7,7 +7,7 @@
 <div class="ms-panel__body"><div id="{{ spec.noun }}-form">{% include "_named_form.html" %}</div></div>
 </section>
 <section class="ms-panel ms-table-window">
-<div class="ms-panel__header"><h2>Parts</h2><a class="ms-underline" href="/parts/new?{{ spec.filter }}={{ row.id }}">New part here</a></div>
+<div class="ms-panel__header"><h2>Parts</h2><a class="ms-underline" href="/parts/new?{{ spec.noun }}={{ row.id }}">New part here</a></div>
 {% include "_parts_table.html" %}
 </section>
 <section class="ms-section">

@@ -5,6 +5,7 @@ import bottle
 
 from .. import core, db, inventory, money, photos
 from .common import NotFound, Result, _capped, _edit_snapshot, _int_or_none, _notice, _redirect, _snapshot
+from .inventory import PAGE_LIMIT
 
 DETAIL_FIELDS = tuple(k for k in core.TICKET_FIELDS if k != "repair_report")
 TICKET_SECTIONS = {"details": DETAIL_FIELDS, "report": ("repair_report",),
@@ -21,13 +22,13 @@ def _ticket(con, tid):
     return dict(row)
 
 
-def tickets_from_query(con, render, q):
+def tickets_from_query(con, render, q, partial=False):
     notice = _notice("success", "Saved.") if q.get("saved") else None
     return page_tickets(con, render, q.get("q", ""), q.get("status", ""),
-                        q.get("picked", ""), q.get("paid", ""), _int_or_none(q.get("customer")), notice)
+                        q.get("picked", ""), q.get("paid", ""), _int_or_none(q.get("customer")), notice, partial=partial)
 
 
-def page_tickets(con, render, q="", status="", picked="", paid="", customer=None, notice=None):
+def page_tickets(con, render, q="", status="", picked="", paid="", customer=None, notice=None, *, partial=False):
     status = status if status in ("open", "closed") else ""
     picked = picked if picked in ("yes", "no") else ""
     paid = paid if paid in ("yes", "no") else ""
@@ -35,7 +36,8 @@ def page_tickets(con, render, q="", status="", picked="", paid="", customer=None
     pd = {"yes": 1, "no": 0}.get(paid)
     rows, truncated = _capped(core.list_tickets(con, q or None, status or None, pu, pd, customer, limit=501))
     filters = {k: v for k, v in dict(q=q, status=status, picked=picked, paid=paid, customer=customer).items() if v}
-    return Result(200, render("tickets_list.html", tickets=rows, q=q, status=status,
+    template = "_tickets_results.html" if partial else "tickets_list.html"
+    return Result(200, render(template, tickets=rows, q=q, status=status,
                               picked=picked, paid=paid, customer=customer, notice=notice, truncated=truncated,
                               queue_url="/tickets/?" + urlencode(filters) if filters else None))
 
@@ -49,7 +51,7 @@ def page_ticket_new(con, render, customer_id=None):
 def page_ticket(con, render, tid, notice=None, back=None):
     with db.transaction(con, immediate=False):
         t = _ticket(con, tid)
-        kw = _ticket_kw(con, t, {"back": back}, {}, notice)
+        kw = _ticket_kw(con, t, {"back": back}, notice)
     return Result(200, render("ticket_form.html", **kw))
 
 
@@ -93,26 +95,34 @@ def ticket_version(con, tid):
         ticket = _ticket(con, tid)
         versions = {f"{section}_snapshot": _section_snapshot(ticket, section) for section in TICKET_SECTIONS}
         versions["state_snapshot"] = _repair_state_snapshot(_saved_repair_state(ticket))
-        versions["parts_version"] = _parts_version(core.list_ticket_parts(con, tid))
+        versions["parts_version"] = _parts_version(core.parts_for_ticket(con, ticket))
         versions["customer_version"] = _customer_version(ticket)
     return Result(200, json.dumps(versions), {"Content-Type": "application/json", "Cache-Control": "no-store"})
 
 
-def _ticket_kw(con, t, form, errors, notice, *, fragment=None):
+def _part_choices(con, form):
+    requested = form.get("action") == "load-parts" or "part_id" in form or "qty" in form
+    rows = inventory.component_choices(con, eager_limit=None if requested else PAGE_LIMIT)
+    if rows is None:
+        return None
+    groups = {}
+    for pid, name, value, package, location, quantity, category in rows:
+        label = " · ".join(filter(None, (name, value, package, location)))
+        options = groups.setdefault(category or "Uncategorized", [])
+        options.append((str(pid), f"{label} ({quantity} in stock)"))
+    return sorted(groups.items(), key=lambda group: group[0].lower())
+
+
+def _ticket_kw(con, t, form, notice, *, fragment=None):
     include_parts = fragment in (None, "parts")
-    data = {k: t[k] for k in core.TICKET_FIELDS}
-    if form:
-        for k in core.TICKET_FIELDS:
-            if k in form:
-                data[k] = form[k]
+    data = {k: form.get(k, t[k]) for k in core.TICKET_FIELDS}
     customer = dict(id=t["customer_id"], name=t["customer_name"]) if t["customer_id"] else None
-    form = form or {}
     locked = core.prices_locked(t)
     saved_state = _saved_repair_state(t)
     state = {key: form.get(key, value) for key, value in saved_state.items()}
-    parts_used = core.list_ticket_parts(con, t["id"]) if include_parts else []
+    parts_used = core.parts_for_ticket(con, t) if include_parts else []
     photo_rows = photos.list_photos(con, t["id"]) if fragment is None else []
-    return dict(ticket=t, data=data, errors=errors or {}, notice=notice, customer=customer,
+    return dict(ticket=t, data=data, notice=notice, customer=customer,
                 photo_rows=photo_rows, photo_snapshot=core.photo_scope(photo_rows)[1],
                 customer_version=_customer_version(t),
                 delete_store=db.store_generation(con) if fragment is None else None,
@@ -120,38 +130,40 @@ def _ticket_kw(con, t, form, errors, notice, *, fragment=None):
                 parts=form.get("parts", money.format_cents(t["parts_cents"])),
                 repair=form.get("repair", money.format_cents(t["repair_cents"])),
                 back=_queue_url(form.get("back")), selected_part=form.get("part_id", ""),
-                part_qty=form.get("qty", "1"), state=state,
+                 part_qty=form.get("qty", "1"), state=state, saved_state=saved_state,
+                 saved_details={k: t[k] or "" for k in DETAIL_FIELDS if data[k] != t[k]},
                 state_snapshot=form.get("state_snapshot", _repair_state_snapshot(saved_state)),
                 snapshots={section: form.get(f"{section}_snapshot", _section_snapshot(t, section))
                            for section in TICKET_SECTIONS},
                 parts_used=parts_used, parts_version=_parts_version(parts_used) if include_parts else None,
-                parts_catalog=[] if locked or not include_parts else [
-                    dict(r, category_name=r["category_name"] or "Uncategorized")
-                    for r in inventory.list_components(con)])
+                parts_catalog=_part_choices(con, form) if include_parts and not locked else None)
 
 
-def save_ticket(con, render, tid, data, htmx):
-    action = data.get("action", "details")
+def save_ticket(con, render, tid, form, htmx):
+    action = form.get("action", "details")
     for section, fields in TICKET_SECTIONS.items():
         input_names = ("parts", "repair") if section == "prices" else fields
-        if action == section or any(name in data for name in input_names):
-            data.setdefault(f"{section}_snapshot", "")
+        if action == section or any(name in form for name in input_names):
+            form.setdefault(f"{section}_snapshot", "")
     if action in TICKET_SECTIONS:
-        data["action"] = action
+        form["action"] = action
+    if action == "load-parts":
+        return _ticket_result(con, render, tid, form, htmx, "parts")
     handler = {"details": act_ticket_save, "report": act_ticket_save, "prices": act_ticket_prices,
                "add-part": act_ticket_part_add}.get(action)
     if action.startswith("remove-part:"):
         pid = _int_or_none(action.partition(":")[2])
         if pid is None:
             bottle.abort(400, "Invalid part.")
-        return act_ticket_part_remove(con, render, tid, pid, data, htmx)
-    return (handler or act_repair_action)(con, render, tid, data, htmx)
+        return act_ticket_part_remove(con, render, tid, pid, form, htmx)
+    return (handler or act_repair_action)(con, render, tid, form, htmx)
 
 
-def _ticket_result(con, render, tid, form, errors, notice, htmx, section=None):
-    t = _ticket(con, tid)
-    partial = htmx and form and form.get("action") and section in ("details", "parts", "prices", "report")
-    kw = _ticket_kw(con, t, form, errors, notice, fragment=section if partial else None)
+def _ticket_result(con, render, tid, form, htmx, section, notice=None):
+    partial = htmx and form.get("action") and section in ("details", "parts", "prices", "report")
+    with db.transaction(con, immediate=False):
+        t = _ticket(con, tid)
+        kw = _ticket_kw(con, t, form, notice, fragment=section if partial else None)
     kw["notice_section"] = section
     if htmx:
         headers = {}
@@ -163,13 +175,14 @@ def _ticket_result(con, render, tid, form, errors, notice, htmx, section=None):
             if section != "details":
                 body += render("_ticket_meta.html", **kw)
         else:
-            body = render("_ticket_form.html", **kw)
+            # Refresh the deletion state without replacing pending photo uploads.
+            body = render("_ticket_form.html", **kw) + render("_ticket_footer.html", refresh=True, **kw)
         return Result(200, body + render("_notice_oob.html", notice=notice, notice_section=section), headers)
     drafts = any((kw["data"][key] or "") != (t[key] or "") for key in core.TICKET_FIELDS)
     drafts |= any(kw[key] != money.format_cents(t[f"{key}_cents"]) for key in ("parts", "repair"))
     drafts |= bool(kw["selected_part"] or kw["part_qty"] != "1")
     drafts |= kw["state"] != _saved_repair_state(t)
-    if drafts or errors or (notice and notice["kind"] == "error"):
+    if drafts or not notice or notice["kind"] == "error":
         return Result(200, render("ticket_form.html", **kw))
     query = {"saved": "1"}
     if kw["back"] != "/tickets/":
@@ -206,42 +219,42 @@ def act_ticket_create(con, render, form, htmx):
     return _redirect(f"/tickets/{tid}?saved=1", htmx)
 
 
-def _ticket_section_conflict(con, render, ticket, form, htmx, section):
+def _check_section(ticket, form, section):
     key = f"{section}_snapshot"
     if key in form and form[key] != _section_snapshot(ticket, section):
-        notice = _notice("error", "This section changed since this form was opened. Your draft was not saved. "
-                         "Copy your changes, then reload to review the saved values before trying again.")
-        return _ticket_result(con, render, ticket["id"], form, {}, notice, htmx, section=section)
-    return None
+        raise core.RuleError("This section changed since this form was opened. Your draft was not saved. "
+                             "Copy your changes, then reload to review the saved values before trying again.")
 
 
-@db.atomic
 def act_ticket_save(con, render, tid, form, htmx):
-    ticket = _ticket(con, tid)
-    section = {"details": "text", "report": "report"}.get(form.get("action"), form.get("section"))
-    if section == "text":
-        allowed = DETAIL_FIELDS
-    elif section == "report":
-        allowed = ["repair_report"]
+    target = "report" if form.get("action", form.get("section")) == "report" else "details"
+    fields = {k: form[k] for k in TICKET_SECTIONS[target] if k in form}
+    try:
+        with db.transaction(con):
+            _check_section(_ticket(con, tid), form, target)
+            core.edit_ticket(con, tid, **fields)
+    except core.RuleError as error:
+        notice = _notice("error", str(error))
     else:
-        allowed = core.TICKET_FIELDS
-    target, message = ("report", "Repair report saved.") if section == "report" else ("details", "Repair details saved.")
-    conflict = _ticket_section_conflict(con, render, ticket, form, htmx, target)
-    if conflict:
-        return conflict
-    fields = {k: form[k] for k in allowed if k in form}
-    core.edit_ticket(con, tid, **fields)
-    form = {k: v for k, v in form.items() if k != f"{target}_snapshot"}
-    return _ticket_result(con, render, tid, form, None, _notice("success", message), htmx, section=target)
+        form = {k: v for k, v in form.items() if k not in fields and k != f"{target}_snapshot"}
+        notice = _notice("success", "Repair report saved." if target == "report" else "Repair details saved.")
+    return _ticket_result(con, render, tid, form, htmx, target, notice)
+
+
+def act_repair_action(con, render, tid, form, htmx):
+    try:
+        if form.get("action") == "review":
+            raise core.RuleError("Use the button for the section you want to save.")
+        if form.get("action") != "status":
+            raise core.RuleError("Choose a repair action.")
+        form, notice = _save_status(con, tid, form)
+    except core.RuleError as error:
+        notice = _notice("error", str(error))
+    return _ticket_result(con, render, tid, form, htmx, "actions", notice)
 
 
 @db.atomic
-def act_repair_action(con, render, tid, form, htmx):
-    action = form.get("action")
-    if action == "review":
-        return _ticket_result(con, render, tid, form, {}, _notice("error", "Use the button for the section you want to save."), htmx, section="actions")
-    if action != "status":
-        return _ticket_result(con, render, tid, form, {}, _notice("error", "Choose a repair action."), htmx, section="actions")
+def _save_status(con, tid, form):
     ticket = _ticket(con, tid)
     current = _saved_repair_state(ticket)
     state_keys = {*current, "state_snapshot"}
@@ -254,64 +267,55 @@ def act_repair_action(con, render, tid, form, htmx):
                 if saved == previous and key in form:
                     refreshed[key] = form[key]
         notice = _notice("error", "Status changed since this form was opened. Review the current values before saving.")
-        return _ticket_result(con, render, tid, refreshed, {}, notice, htmx, section="actions")
+        return refreshed, notice
     state, payment, pickup = (form.get(key, current[key]) for key in current)
-    try:
-        if state not in ("open", "repaired", "not-repaired") or payment not in ("0", "1") or pickup not in ("0", "1"):
-            raise core.RuleError("Choose a valid repair status, payment and pickup.")
-        is_return = ticket["picked_up"] and pickup == "0" and (ticket["closed"] or state != "open")
-        if state != "open" and payment == "1" and not is_return and not core.prices_locked(ticket):
-            for key in ("parts", "repair"):
-                amount = form.get(key)
-                try:
-                    changed = amount is not None and money.parse_cents(amount) != ticket[f"{key}_cents"]
-                except ValueError:
-                    changed = True
-                if changed:
-                    raise core.RuleError("Save your price changes before locking this repair.")
-        if state == "open":
-            if payment != current["payment"] or (pickup != current["pickup"] and not is_return):
-                raise core.RuleError("Payment and pickup can only change while closing or while closed.")
-            if is_return:
-                core.set_toggle(con, tid, "picked_up", 0)
-            elif ticket["closed"]:
-                core.set_status(con, tid, "open")
-        else:
-            if not ticket["closed"]:
-                core.set_status(con, tid, "closed")
-            for field, value in (("paid", int(payment)), ("repaired", int(state == "repaired")), ("picked_up", int(pickup))):
-                if ticket[field] != value:
-                    core.set_toggle(con, tid, field, value)
-    except core.RuleError as error:
-        return _ticket_result(con, render, tid, form, {}, _notice("error", str(error)), htmx, section="actions")
+    if state not in ("open", "repaired", "not-repaired") or payment not in ("0", "1") or pickup not in ("0", "1"):
+        raise core.RuleError("Choose a valid repair status, payment and pickup.")
+    is_return = ticket["picked_up"] and pickup == "0" and (ticket["closed"] or state != "open")
+    if state != "open" and payment == "1" and not is_return and not core.prices_locked(ticket):
+        try:
+            changed = _prices(ticket, form) != (ticket["parts_cents"], ticket["repair_cents"])
+        except ValueError:
+            changed = True
+        if changed:
+            raise core.RuleError("Save your price changes before locking this repair.")
+    if state == "open":
+        if payment != current["payment"] or (pickup != current["pickup"] and not is_return):
+            raise core.RuleError("Payment and pickup can only change while closing or while closed.")
+        if is_return:
+            core.set_toggle(con, tid, "picked_up", 0)
+        elif ticket["closed"]:
+            core.set_status(con, tid, "open")
+    else:
+        if not ticket["closed"]:
+            core.set_status(con, tid, "closed")
+        for field, value in (("paid", int(payment)), ("repaired", int(state == "repaired")), ("picked_up", int(pickup))):
+            if ticket[field] != value:
+                core.set_toggle(con, tid, field, value)
     form = {key: value for key, value in form.items() if key not in state_keys}
     message = "Return recorded. Repair reopened." if is_return else "Status saved."
-    return _ticket_result(con, render, tid, form, {}, _notice("success", message), htmx, section="actions")
+    return form, _notice("success", message)
 
 
-@db.atomic
+def _prices(ticket, form):
+    # An absent field keeps its price; a blank one is an error.
+    return tuple(money.parse_cents(form[k]) if k in form else ticket[f"{k}_cents"] for k in ("parts", "repair"))
+
+
 def act_ticket_prices(con, render, tid, form, htmx):
-    t = _ticket(con, tid)
-    conflict = _ticket_section_conflict(con, render, t, form, htmx, "prices")
-    if conflict:
-        return conflict
-    parts_raw, repair_raw = form.get("parts"), form.get("repair")
     try:
-        # An absent field keeps its price; a blank one is an error, not a silent no-op.
-        parts = money.parse_cents(parts_raw) if parts_raw is not None else t["parts_cents"]
-        repair = money.parse_cents(repair_raw) if repair_raw is not None else t["repair_cents"]
-    except ValueError as e:
-        return _ticket_result(con, render, tid, form, {"prices": str(e)}, _notice("error", str(e)), htmx, section="prices")
-    try:
-        core.update_prices(con, tid, parts, repair)
-    except core.RuleError as e:
-        return _ticket_result(con, render, tid, form, {}, _notice("error", str(e)), htmx, section="prices")
+        with db.transaction(con):
+            t = _ticket(con, tid)
+            _check_section(t, form, "prices")
+            core.update_prices(con, tid, *_prices(t, form))
+    except (ValueError, core.RuleError) as e:
+        return _ticket_result(con, render, tid, form, htmx, "prices", _notice("error", str(e)))
     form = {k: v for k, v in form.items() if k not in ("parts", "repair", "prices_snapshot")}
     if form.get("state_snapshot") == _repair_state_snapshot(_saved_repair_state(t)):
         form.pop("state_snapshot")
         if form.get("payment") == str(t["paid"]):
             form.pop("payment")
-    return _ticket_result(con, render, tid, form, None, _notice("success", "Prices updated."), htmx, section="prices")
+    return _ticket_result(con, render, tid, form, htmx, "prices", _notice("success", "Prices updated."))
 
 
 def act_ticket_delete(con, render, tid, form, htmx):
@@ -338,22 +342,20 @@ def _expected_part_qty(form, pid):
 
 
 def act_ticket_part_add(con, render, tid, form, htmx):
-    _ticket(con, tid)
     pid = _int_or_none(form.get("part_id"))
-    if pid is None:
-        return _ticket_result(con, render, tid, form, {}, _notice("error", "Choose a part."), htmx, section="parts")
     try:
+        if pid is None:
+            raise core.RuleError("Choose a part.")
         core.add_ticket_part(con, tid, pid, form.get("qty", ""), expected_qty=_expected_part_qty(form, pid))
     except (core.RuleError, inventory.ValidationError, inventory.NotFound) as e:
-        return _ticket_result(con, render, tid, form, {}, _notice("error", str(e)), htmx, section="parts")
-    return _ticket_result(con, render, tid, dict(form, part_id="", qty="1"), None,
-                          _notice("success", "Part added."), htmx, section="parts")
+        return _ticket_result(con, render, tid, form, htmx, "parts", _notice("error", str(e)))
+    return _ticket_result(con, render, tid, dict(form, part_id="", qty="1"), htmx, "parts",
+                          _notice("success", "Part added."))
 
 
 def act_ticket_part_remove(con, render, tid, pid, form, htmx):
-    _ticket(con, tid)
     try:
         core.remove_ticket_part(con, tid, pid, expected_qty=_expected_part_qty(form, pid))
     except (core.RuleError, inventory.ValidationError, inventory.NotFound) as e:
-        return _ticket_result(con, render, tid, form, {}, _notice("error", str(e)), htmx, section="parts")
-    return _ticket_result(con, render, tid, form, None, _notice("success", "Part removed; stock returned."), htmx, section="parts")
+        return _ticket_result(con, render, tid, form, htmx, "parts", _notice("error", str(e)))
+    return _ticket_result(con, render, tid, form, htmx, "parts", _notice("success", "Part removed; stock returned."))

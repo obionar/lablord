@@ -2,7 +2,6 @@
 {% block title %}Customers — {{ shop_name }}{% endblock %}
 {% block content %}
 <h1 class="ms-sr-only">Customers</h1>
-<p id="customers-status" class="ms-sr-only" role="status" aria-live="polite">Customers shown: {{ customers|length }}{% if truncated %}+{% endif %}.</p>
 <section class="ms-panel">
 <div class="ms-panel__header"><h2>Filter customers</h2></div>
 <div class="ms-panel__body">
@@ -14,7 +13,5 @@
 </form>
 </div>
 </section>
-<section id="customers-results" class="ms-panel ms-table-window">
 {% include "_customers_results.html" %}
-</section>
 {% endblock %}

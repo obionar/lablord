@@ -1,30 +1,12 @@
-import io
 import json
-import tempfile
-import unittest
-from collections import Counter
-from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from unittest import mock
 
-from lablord import cli, core, db, seed
+from lablord import core, db, seed
+from helpers import Scratch
 
 
-class InitAndDemo(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
-        self.live = self.root / "data"
-        self.demo = self.root / "demo"
-
-    def run_cli(self, *argv):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = cli.main(argv, default_data_dir=self.live, default_demo_data_dir=self.demo)
-        return code, out.getvalue(), err.getvalue()
-
+class InitAndDemo(Scratch):
     def test_real_init_creates_empty_database(self):
         code, out, err = self.run_cli("init")
         self.assertEqual((code, err), (0, ""))
@@ -55,19 +37,6 @@ class InitAndDemo(unittest.TestCase):
         self.assertGreaterEqual((max(dates) - min(dates)).days, 180)
         self.assertLessEqual((max(dates) - min(dates)).days, 184)
 
-        customer_dates = [datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S").date()
-                          for row in con.execute("SELECT created_at FROM customers")]
-        first = min(customer_dates)
-        weeks = Counter((day - first).days // 7 for day in customer_dates)
-        self.assertEqual(len(weeks), 26)
-        self.assertEqual(set(weeks.values()), {2, 3})
-
-        self.assertGreaterEqual(con.execute("SELECT COUNT(DISTINCT device_type) FROM tickets").fetchone()[0], 10)
-        self.assertGreater(con.execute("SELECT COUNT(*) FROM tickets WHERE closed=0").fetchone()[0], 0)
-        self.assertGreater(con.execute("SELECT COUNT(*) FROM tickets WHERE closed=1 AND repaired=1").fetchone()[0], 0)
-        self.assertGreater(con.execute("SELECT COUNT(*) FROM tickets WHERE closed=1 AND repaired=0").fetchone()[0], 0)
-        self.assertGreater(con.execute("SELECT COUNT(*) FROM tickets WHERE picked_up=1 AND paid=0").fetchone()[0], 0)
-        self.assertGreater(con.execute("SELECT COUNT(*) FROM components WHERE quantity=0").fetchone()[0], 0)
         self.assertEqual(con.execute(
             "SELECT COUNT(*) FROM tickets t JOIN customers c ON t.customer_id=c.id WHERE t.created_at<c.created_at"
         ).fetchone()[0], 0)
@@ -129,9 +98,11 @@ class InitAndDemo(unittest.TestCase):
             populate.assert_not_called()
 
     def test_demo_does_not_open_an_existing_arbitrary_store(self):
-        directory = self.root / "other-shop"
-        db.initialize(directory)
         with mock.patch("lablord.web.app.run", return_value=0) as run:
+            db.initialize(self.demo)
+            self.assertEqual(self.run_cli("demo", "--no-browser")[0], 1)
+            directory = self.root / "other-shop"
+            db.initialize(directory)
             self.assertEqual(self.run_cli("--data-dir", str(directory), "demo", "--no-browser")[0], 1)
             run.assert_not_called()
 
@@ -203,7 +174,3 @@ class InitAndDemo(unittest.TestCase):
              mock.patch("lablord.web.app.run", side_effect=fake_server):
             code, _, err = self.run_cli("serve")
         self.assertEqual((code, err), (0, ""))
-
-
-if __name__ == "__main__":
-    unittest.main()

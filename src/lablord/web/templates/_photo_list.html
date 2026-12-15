@@ -2,7 +2,7 @@
 {% set root = '/tickets/' ~ ticket.id ~ '/photos' %}
 {% if photo_rows|length > 1 %}
 <form id="photo-compare" class="ms-subbar" action="{{ root }}/view" target="_blank" rel="noopener">
-<button class="ms-button" type="submit">Compare selected</button> Select two photos, even from the same stage.
+Select two photos, even from the same stage. <button class="ms-button" type="submit">Compare selected</button>
 </form>
 {% endif %}
 {% for key, label in photos.STAGES.items() %}
@@ -22,12 +22,12 @@
 {% set value = draft if editing else row %}
 <details class="photo-tools" {% if not standalone %}hidden{% endif %} {% if editing %}open{% endif %}>
 <summary>Edit photo #{{ row.id }}</summary>
-<form method="post" action="{{ base }}/edit" class="ms-stack">
+<form method="post" action="{{ base }}/edit" class="ms-stack" data-save='{{ dict(stage=row.stage, caption=row.caption)|tojson if editing }}'>
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <input type="hidden" name="expected" value="{{ draft.expected if editing else photos.snapshot(row) }}">
 <label>Stage <select name="stage">{% for code, name in photos.STAGES.items() %}<option value="{{ code }}" {% if code == value.stage %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
 <label>Caption <input name="caption" maxlength="500" value="{{ value.caption }}"></label>
-<button class="ms-button" type="submit">Save photo</button>
+<button class="ms-button ms-button--primary" type="submit">Save photo</button>
 </form>
 <details>
 <summary>Delete photo…</summary>

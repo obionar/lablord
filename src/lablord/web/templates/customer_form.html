@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{% if customer %}{{ customer.name }}{% else %}New customer{% endif %} — {{ shop_name }}{% endblock %}
 {% block content %}
-<h1 class="ms-sr-only">{% if customer %}{{ customer.name }}{% else %}New customer{% endif %}</h1>
+{% if customer %}<h1 class="ms-sr-only">{{ customer.name }}</h1>{% endif %}
 <section class="ms-panel">
-<div class="ms-panel__header"><h2>{% if customer %}Contact details{% else %}New customer{% endif %}</h2></div>
+<div class="ms-panel__header">{% if customer %}<h2>Contact details</h2>{% else %}<h1>New customer</h1>{% endif %}</div>
 <div class="ms-panel__body"><div id="customer-form">{% include "_customer_form.html" %}</div></div>
 </section>
 {% if customer %}

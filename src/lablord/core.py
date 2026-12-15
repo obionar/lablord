@@ -1,6 +1,6 @@
 from hashlib import sha256
 
-from . import db, inventory
+from . import db, inventory, money
 
 
 class RuleError(Exception):
@@ -123,19 +123,17 @@ def edit_ticket(con, tid, **fields):
 def set_status(con, tid, status):
     if status not in ("open", "closed"):
         raise RuleError("status must be open or closed")
-    get_ticket(con, tid)
-    if status == "open":
-        con.execute(
-            "UPDATE tickets SET closed=0, repaired=0, updated_at=datetime('now') WHERE id=?", (tid,)
-        )
-    else:
-        con.execute("UPDATE tickets SET closed=1, updated_at=datetime('now') WHERE id=?", (tid,))
+    change = "closed=0, repaired=0" if status == "open" else "closed=1"
+    if not con.execute(f"UPDATE tickets SET {change}, updated_at=datetime('now') WHERE id=?", (tid,)).rowcount:
+        raise RuleError(f"no ticket {tid}")
 
 
 @db.atomic
 def set_toggle(con, tid, field, value):
     if field not in TOGGLES:
         raise RuleError(f"unknown toggle {field}")
+    if not isinstance(value, int) or value not in (0, 1):
+        raise RuleError("toggle value must be 0 or 1")
     t = get_ticket(con, tid)
     if not t["closed"]:
         raise RuleError("toggles can only be set on a closed ticket")
@@ -155,6 +153,8 @@ def update_prices(con, tid, parts_cents, repair_cents):
     t = get_ticket(con, tid)
     if prices_locked(t):
         raise RuleError("prices are locked while the ticket is closed and paid")
+    if not all(type(v) is int and 0 <= v <= money.MAX_CENTS for v in (parts_cents, repair_cents)):
+        raise RuleError("prices must be non-negative integer cents within range")
     if (t["parts_cents"], t["repair_cents"]) == (parts_cents, repair_cents):
         return
     con.execute(
@@ -184,27 +184,29 @@ def _restore_parts_if_open(con, t):
 # --- ticket parts ----------------------------------------------------------
 
 def list_ticket_parts(con, tid):
-    get_ticket(con, tid)
+    return parts_for_ticket(con, get_ticket(con, tid))
+
+
+def parts_for_ticket(con, ticket):
     return con.execute(
         "SELECT tp.component_id, tp.quantity, c.name, c.value, c.package "
         "FROM ticket_parts tp JOIN components c ON c.id=tp.component_id "
-        "WHERE tp.ticket_id=? ORDER BY c.name COLLATE NOCASE, c.id", (tid,)
+        "WHERE tp.ticket_id=? ORDER BY c.name COLLATE NOCASE, c.id", (ticket["id"],)
     ).fetchall()
-
-
-def _parts_editable(con, tid):
-    t = get_ticket(con, tid)
-    if prices_locked(t):
-        raise RuleError("parts are locked while the ticket is closed and paid")
-    return t
 
 
 def _ticket_part_qty(con, tid, pid, expected_qty):
     if not inventory._valid_id(pid):
         raise inventory.NotFound(f"part {pid}")
-    row = con.execute("SELECT quantity FROM ticket_parts WHERE ticket_id=? AND component_id=?",
-                      (tid, pid)).fetchone()
-    qty = row["quantity"] if row else 0
+    row = con.execute(
+        "SELECT t.closed, t.paid, COALESCE(p.quantity, 0) AS quantity FROM tickets t "
+        "LEFT JOIN ticket_parts p ON p.ticket_id=t.id AND p.component_id=? WHERE t.id=?", (pid, tid)
+    ).fetchone()
+    if row is None:
+        raise RuleError(f"no ticket {tid}")
+    if prices_locked(row):
+        raise RuleError("parts are locked while the ticket is closed and paid")
+    qty = row["quantity"]
     if expected_qty is not None and expected_qty != qty:
         raise RuleError("Parts on this repair changed. Review the quantity before trying again.")
     return qty
@@ -212,7 +214,6 @@ def _ticket_part_qty(con, tid, pid, expected_qty):
 
 @db.atomic
 def add_ticket_part(con, tid, pid, qty=1, *, expected_qty=None):
-    _parts_editable(con, tid)
     old = _ticket_part_qty(con, tid, pid, expected_qty)
     qty = inventory._quantity(qty)
     if qty == 0:
@@ -230,7 +231,6 @@ def add_ticket_part(con, tid, pid, qty=1, *, expected_qty=None):
 
 @db.atomic
 def remove_ticket_part(con, tid, pid, *, expected_qty=None):
-    _parts_editable(con, tid)
     old = _ticket_part_qty(con, tid, pid, expected_qty)
     if not old:
         raise inventory.NotFound(f"part {pid} on ticket {tid}")
@@ -241,7 +241,6 @@ def remove_ticket_part(con, tid, pid, *, expected_qty=None):
 
 @db.atomic
 def set_ticket_part_qty(con, tid, pid, qty, *, expected_qty=None):
-    _parts_editable(con, tid)
     old = _ticket_part_qty(con, tid, pid, expected_qty)
     if not old:
         raise inventory.NotFound(f"part {pid} on ticket {tid}")
@@ -316,8 +315,9 @@ def list_tickets(con, search=None, status=None, picked_up=None, paid=None, custo
 
 def stats(con):
     # One statement keeps all dashboard counts on the same read snapshot.
-    pending_repairs, pending_payments, yes, no, out_of_stock = con.execute(
+    pending_repairs, awaiting_pickup, pending_payments, yes, no, out_of_stock = con.execute(
         "SELECT COUNT(CASE WHEN closed=0 THEN 1 END), "
+        "COUNT(CASE WHEN closed=1 AND picked_up=0 THEN 1 END), "
         "COUNT(CASE WHEN picked_up=1 AND paid=0 THEN 1 END), "
         "COUNT(CASE WHEN closed=1 AND repaired=1 THEN 1 END), "
         "COUNT(CASE WHEN closed=1 AND repaired=0 THEN 1 END), "
@@ -326,6 +326,7 @@ def stats(con):
     ).fetchone()
     return {
         "pending_repairs": pending_repairs,
+        "awaiting_pickup": awaiting_pickup,
         "pending_payments": pending_payments,
         "repaired_yes": yes,
         "repaired_no": no,

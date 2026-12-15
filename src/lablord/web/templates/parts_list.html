@@ -2,26 +2,38 @@
 {% block title %}Parts — {{ app_name }}{% endblock %}
 {% block content %}
 <h1 class="ms-sr-only">Parts</h1>
-<p id="parts-status" class="ms-sr-only" role="status" aria-live="polite">Parts shown: {{ parts|length }}{% if truncated %}+{% endif %}.</p>
 <section class="ms-panel">
 <div class="ms-panel__header"><h2>Find parts</h2></div>
 <div class="ms-panel__body">
 <form method="get" action="/parts/" role="search" class="ms-toolbar ms-toolbar--stacked"
-      hx-sync="closest form:replace" hx-get="/parts/" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-trigger="submit" hx-select-oob="#parts-status">
+      hx-sync="closest form:replace" hx-get="/parts/" hx-target="#parts-results" hx-select="#parts-results > *"
+      hx-push-url="true" hx-select-oob="#parts-status" hx-include="closest form">
 <div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-sr-only" for="q">Search parts</label><input id="q" name="q" type="search" placeholder="name, value, package, location…" value="{{ q }}" maxlength="500" hx-get="/parts/" hx-trigger="input changed delay:250ms, search" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"></div>
+<div class="ms-field"><label class="ms-sr-only" for="q">Search parts</label>
+<input id="q" name="q" type="search" placeholder="name, value, package, location…" value="{{ q }}" maxlength="500" hx-get="/parts/" hx-trigger="input changed delay:250ms, search"></div>
 <button class="ms-button ms-button--primary" type="submit">Find</button>
 </div>
 <div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-sr-only" for="category">Category</label><select id="category" name="category" hx-get="/parts/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">All categories</option>{% for c in categories %}<option value="{{ c.id }}" {% if category == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}<option value="none" {% if category == "none" %}selected{% endif %}>Uncategorized</option></select></div>
-<div class="ms-field"><label class="ms-sr-only" for="location">Location</label><select id="location" name="location" hx-get="/parts/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">All locations</option>{% for l in locations %}<option value="{{ l.id }}" {% if location == l.id %}selected{% endif %}>{{ l.name }}</option>{% endfor %}<option value="none" {% if location == "none" %}selected{% endif %}>Unplaced</option></select></div>
-<div class="ms-field"><label class="ms-sr-only" for="stock">Stock</label><select id="stock" name="stock" hx-get="/parts/" hx-trigger="change" hx-target="#parts-results" hx-select="#parts-results > *" hx-swap="innerHTML" hx-push-url="true" hx-include="closest form"><option value="">Any stock</option><option value="in" {% if stock == "in" %}selected{% endif %}>In stock</option><option value="out" {% if stock == "out" %}selected{% endif %}>Out of stock</option></select></div>
+{% for key, all_label, empty, selected, rows in [
+  ('category', 'All categories', 'Uncategorized', category, categories),
+  ('location', 'All locations', 'Unplaced', location, locations)] %}
+<div class="ms-field"><label class="ms-sr-only" for="{{ key }}">{{ key|capitalize }}</label>
+<select id="{{ key }}" name="{{ key }}" hx-get="/parts/" hx-trigger="change">
+<option value="">{{ all_label }}</option>
+{% for row in rows %}<option value="{{ row.id }}" {% if selected == row.id %}selected{% endif %}>{{ row.name }}</option>{% endfor %}
+<option value="none" {% if selected == "none" %}selected{% endif %}>{{ empty }}</option>
+</select></div>
+{% endfor %}
+<div class="ms-field"><label class="ms-sr-only" for="stock">Stock</label>
+<select id="stock" name="stock" hx-get="/parts/" hx-trigger="change">
+<option value="">Any stock</option>
+<option value="in" {% if stock == "in" %}selected{% endif %}>In stock</option>
+<option value="out" {% if stock == "out" %}selected{% endif %}>Out of stock</option>
+</select></div>
 <a class="ms-button ms-button--quiet" href="/parts/">Clear</a>
 </div>
 </form>
 </div>
 </section>
-<section id="parts-results" class="ms-panel ms-table-window">
 {% include "_parts_results.html" %}
-</section>
 {% endblock %}

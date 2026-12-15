@@ -1,20 +1,19 @@
 {% extends "base.html" %}
 {% block title %}Dashboard — {{ shop_name }}{% endblock %}
 {% block content %}
-<h1 class="ms-sr-only">Dashboard</h1>
-<div class="repair-page-heading"><a class="ms-button ms-button--primary" href="/tickets/new">New repair</a></div>
+<div class="ms-cluster repair-page-heading"><h1>Dashboard</h1><a class="ms-underline" href="/tickets/new">New repair</a></div>
 <div class="ms-grid repair-queue">
-{% for title, queue, url in [('Open repairs', open_repairs, '/tickets/?status=open'), ('Awaiting pickup', awaiting_pickup, '/tickets/?status=closed&picked=no'), ('Picked up unpaid', picked_up_unpaid, '/tickets/?picked=yes&paid=no')] %}
-<section class="ms-panel"><div class="ms-panel__header"><h2>{{ title }}</h2></div><div class="ms-panel__body">
-{% if queue %}<ul>{% for t in queue %}<li><a href="/tickets/{{ t.id }}?back={{ url|urlencode }}">#{{ t.id }} · {{ [t.brand, t.model, t.device_type]|select|join(' ') or 'Repair' }}</a>{% if t.customer_name %}<span class="repair-row-meta">{{ t.customer_name }}</span>{% endif %}</li>{% endfor %}</ul>
-<a href="{{ url }}">View all</a>{% else %}<p class="ms-muted">No repairs in this queue.</p>{% endif %}
+{% for title, count, url, queue in queues %}
+<section class="ms-panel"><div class="ms-panel__header"><h2>{{ title }} <span class="ms-muted">({{ count }})</span></h2></div><div class="ms-panel__body">
+{% if queue %}<ul role="list">{% for t in queue %}<li><a href="/tickets/{{ t.id }}?back={{ url|urlencode }}">#{{ t.id }} · {{ [t.brand, t.model, t.device_type]|select|join(' ') or 'Repair' }}</a>{% if t.customer_name %}<span class="repair-row-meta">{{ t.customer_name }}</span>{% endif %}</li>{% endfor %}</ul>
+<a href="{{ url }}">View all<span class="ms-sr-only"> {{ title|lower }}</span> →</a>{% else %}<p class="ms-muted">No repairs in this queue.</p>{% endif %}
 </div></section>
 {% endfor %}
 </div>
-<div class="ms-grid">
-<article class="ms-panel ms-panel--link"><div class="ms-panel__header"><h2>Pending repairs</h2></div><div class="ms-panel__body"><p class="ms-numeric">{{ stats.pending_repairs }}</p><a href="/tickets/?status=open">View open tickets</a></div></article>
+<div class="ms-grid dashboard-stats">
+<article class="ms-panel ms-panel--link"><div class="ms-panel__header"><h2>Pending repairs</h2></div><div class="ms-panel__body"><p class="ms-numeric">{{ stats.pending_repairs }}</p><a href="/tickets/?status=open">Open repairs</a></div></article>
 <article class="ms-panel ms-panel--link"><div class="ms-panel__header"><h2>Pending payments</h2></div><div class="ms-panel__body"><p class="ms-numeric">{{ stats.pending_payments }}</p><a href="/tickets/?picked=yes&amp;paid=no">Unpaid</a></div></article>
-<article class="ms-panel ms-panel--link"><div class="ms-panel__header"><h2>Repair rate</h2></div><div class="ms-panel__body"><p class="ms-numeric">{% if stats.repair_rate is not none %}{{ "%.0f"|format(stats.repair_rate * 100) }}%{% else %}n/a{% endif %}</p><p>{{ stats.repaired_yes }} yes / {{ stats.repaired_no }} no</p><a href="/tickets/?status=closed">Closed tickets</a></div></article>
+<article class="ms-panel ms-panel--link"><div class="ms-panel__header"><h2>Repair rate</h2></div><div class="ms-panel__body"><p class="ms-numeric">{% if stats.repair_rate is not none %}{{ "%.0f"|format(stats.repair_rate * 100) }}%{% else %}n/a{% endif %}</p><p class="ms-help">{{ stats.repaired_yes }} of {{ stats.repaired_yes + stats.repaired_no }} repaired</p><a href="/tickets/?status=closed">Closed repairs</a></div></article>
 <article class="ms-panel ms-panel--link"><div class="ms-panel__header"><h2>Out of stock</h2></div><div class="ms-panel__body"><p class="ms-numeric">{{ stats.out_of_stock }}</p><a href="/parts/?stock=out">View parts</a></div></article>
 </div>
 {% endblock %}

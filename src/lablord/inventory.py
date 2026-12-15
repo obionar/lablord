@@ -112,12 +112,8 @@ def _resolve(con, table, ref, label):
 
 
 def _name_taken(con, table, name, exclude=None):
-    sql = f"SELECT id FROM {table} WHERE ifold(name)=ifold(?)"
-    params = [name]
-    if exclude is not None:
-        sql += " AND id<>?"
-        params.append(exclude)
-    return con.execute(sql, params).fetchone() is not None
+    return con.execute(f"SELECT 1 FROM {table} WHERE ifold(name)=ifold(?) AND id IS NOT ?",
+                       (name, exclude)).fetchone() is not None
 
 
 def resolve_category(con, ref):
@@ -128,6 +124,13 @@ def resolve_location(con, ref):
     return _resolve(con, "locations", ref, "Location")
 
 
+COMPONENT_FROM = (
+    " FROM components c "
+    "LEFT JOIN categories cat ON cat.id = c.category_id "
+    "LEFT JOIN locations loc ON loc.id = c.location_id "
+)
+COMPONENTS = "SELECT c.*, cat.name AS category_name, loc.name AS location_name" + COMPONENT_FROM
+COMPONENT_ORDER = " ORDER BY c.name COLLATE NOCASE, c.value COLLATE NOCASE, c.package COLLATE NOCASE, c.id"
 SEARCH_TEXT = (
     "ifold(COALESCE(c.name,'') || ' ' || COALESCE(c.value,'') || ' ' || "
     "COALESCE(c.package,'') || ' ' || COALESCE(c.notes,'') || ' ' || "
@@ -136,12 +139,7 @@ SEARCH_TEXT = (
 
 
 def list_components(con, search=None, category=None, location=None, stock=None, limit=None):
-    sql = (
-        "SELECT c.*, cat.name AS category_name, loc.name AS location_name "
-        "FROM components c "
-        "LEFT JOIN categories cat ON cat.id = c.category_id "
-        "LEFT JOIN locations loc ON loc.id = c.location_id WHERE 1=1"
-    )
+    sql = COMPONENTS + "WHERE 1=1"
     params = []
     if search:
         search = str(search)
@@ -151,25 +149,11 @@ def list_components(con, search=None, category=None, location=None, stock=None, 
             sql += f" AND {SEARCH_TEXT} LIKE ? ESCAPE '\\'"
             params.append(db.like_pattern(term))
     if category is not None:
-        if category == "none":
-            sql += " AND c.category_id IS NULL"
-        else:
-            cid = resolve_category(con, category)
-            if cid is None:
-                sql += " AND c.category_id IS NULL"
-            else:
-                sql += " AND c.category_id=?"
-                params.append(cid)
+        sql += " AND c.category_id IS ?"
+        params.append(resolve_category(con, category))
     if location is not None:
-        if location == "none":
-            sql += " AND c.location_id IS NULL"
-        else:
-            lid = resolve_location(con, location)
-            if lid is None:
-                sql += " AND c.location_id IS NULL"
-            else:
-                sql += " AND c.location_id=?"
-                params.append(lid)
+        sql += " AND c.location_id IS ?"
+        params.append(resolve_location(con, location))
     if stock not in (None, "", "any"):
         if stock == "in":
             sql += " AND c.quantity > 0"
@@ -177,7 +161,7 @@ def list_components(con, search=None, category=None, location=None, stock=None, 
             sql += " AND c.quantity = 0"
         else:
             raise ValidationError("Stock filter must be 'in' or 'out'.", "stock")
-    sql += " ORDER BY c.name COLLATE NOCASE, c.value COLLATE NOCASE, c.package COLLATE NOCASE, c.id"
+    sql += COMPONENT_ORDER
     if limit is not None:
         if not isinstance(limit, int) or limit < 1:
             raise ValidationError("Limit must be a positive whole number.", "limit")
@@ -186,16 +170,18 @@ def list_components(con, search=None, category=None, location=None, stock=None, 
     return con.execute(sql, params).fetchall()
 
 
+def component_choices(con, *, eager_limit=None):
+    """Stream picker fields only. Return None if the caller should defer the whole list."""
+    if eager_limit is not None and con.execute("SELECT 1 FROM components LIMIT 1 OFFSET ?", (eager_limit,)).fetchone():
+        return None
+    return con.execute("SELECT c.id, c.name, c.value, c.package, loc.name, c.quantity, cat.name"
+                       + COMPONENT_FROM + COMPONENT_ORDER)
+
+
 def get_component(con, cid):
     if not _valid_id(cid):
         raise NotFound(f"part {cid}")
-    row = con.execute(
-        "SELECT c.*, cat.name AS category_name, loc.name AS location_name "
-        "FROM components c "
-        "LEFT JOIN categories cat ON cat.id = c.category_id "
-        "LEFT JOIN locations loc ON loc.id = c.location_id WHERE c.id=?",
-        (cid,),
-    ).fetchone()
+    row = con.execute(COMPONENTS + "WHERE c.id=?", (cid,)).fetchone()
     if row is None:
         raise NotFound(f"part {cid}")
     return row
@@ -263,24 +249,24 @@ def _move_stock(con, cid, delta):
         raise ValidationError("Adjustment must not be zero.", "delta")
     if abs(delta) > MAX_QUANTITY:
         raise ValidationError(f"Adjustment cannot exceed {MAX_QUANTITY}.", "delta")
-    cur = con.execute(
+    row = con.execute(
         "UPDATE components SET quantity=quantity+?, updated_at=datetime('now') "
-        "WHERE id=? AND quantity+? >= 0 AND quantity+? <= ?",
-        (delta, cid, delta, delta, MAX_QUANTITY),
-    )
-    if cur.rowcount == 0:
-        row = con.execute("SELECT quantity FROM components WHERE id=?", (cid,)).fetchone()
-        if row is None:
-            raise NotFound(f"part {cid}")
-        if delta < 0:
-            raise ValidationError(f"Only {row['quantity']} in stock; cannot remove {-delta}.", "delta")
-        raise ValidationError(f"Quantity cannot exceed {MAX_QUANTITY}.", "delta")
+        "WHERE id=? AND quantity+? BETWEEN 0 AND ? RETURNING quantity",
+        (delta, cid, delta, MAX_QUANTITY),
+    ).fetchone()
+    if row is not None:
+        return row[0]
+    row = con.execute("SELECT quantity FROM components WHERE id=?", (cid,)).fetchone()
+    if row is None:
+        raise NotFound(f"part {cid}")
+    if delta < 0:
+        raise ValidationError(f"Only {row['quantity']} in stock; cannot remove {-delta}.", "delta")
+    raise ValidationError(f"Quantity cannot exceed {MAX_QUANTITY}.", "delta")
 
 
 @db.atomic
 def adjust_quantity(con, cid, delta):
-    _move_stock(con, cid, delta)
-    return con.execute("SELECT quantity FROM components WHERE id=?", (cid,)).fetchone()["quantity"]
+    return _move_stock(con, cid, delta)
 
 
 @db.atomic

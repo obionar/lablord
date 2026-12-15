@@ -1,18 +1,17 @@
 {% if not ticket %}
-<h1 class="ms-sr-only">New repair</h1>
 <section class="ms-panel" aria-labelledby="new-repair-title">
-<div class="ms-panel__header"><h2 id="new-repair-title">New repair</h2></div>
+<div class="ms-panel__header"><h1 id="new-repair-title">New repair</h1></div>
 <div class="ms-panel__body">
 <form class="ms-form repair-intake" method="post" action="/tickets/new" hx-post="/tickets/new" hx-target="#ticket-form">
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <div>
-<div class="ms-field"><label class="ms-label" for="customer">Existing customer</label>
+<div class="ms-field"><label class="ms-label" for="customer">Customer (required)</label>
 <div class="ms-field js-picker" hidden><label class="ms-label" for="customer-search">Search by name or phone</label><input id="customer-search" type="search" data-filter-select="customer" autocomplete="off"></div>
 <select id="customer" name="customer"><option value="">Choose a customer…</option>{% for c in customers %}<option value="{{ c.id }}" {% if customer_id == c.id %}selected{% endif %}>{{ c.name }}{% if c.phone %} — {{ c.phone }}{% else %} — #{{ c.id }}{% endif %}</option>{% endfor %}</select>
 </div>
 <details class="repair-disclosure" {% if data.new_customer_name or data.new_customer_phone or not customers %}open{% endif %}>
 <summary>New customer instead</summary>
-<p class="ms-help">Leave the existing customer blank to create a customer with this repair.</p>
+<p class="ms-help">Leave the existing customer blank and enter a name to create a customer.</p>
 <div class="ms-fields">
 <div class="ms-field"><label class="ms-label" for="new_customer_name">Name</label><input id="new_customer_name" name="new_customer_name" value="{{ data.new_customer_name or '' }}"></div>
 <div class="ms-field"><label class="ms-label" for="new_customer_phone">Phone <span class="ms-muted">(optional)</span></label><input id="new_customer_phone" name="new_customer_phone" type="tel" value="{{ data.new_customer_phone or '' }}"></div>
@@ -20,8 +19,9 @@
 </details>
 {% if errors.customer %}<p class="ms-error">{{ errors.customer }}</p>{% endif %}
 </div>
-<div class="ms-fields">{% include "_ticket_device_fields.html" %}</div>
-<div class="ms-actions"><button class="ms-button ms-button--primary" type="submit">Create repair</button><button type="submit" class="ms-button" name="add_photos" value="1">Create &amp; add photos</button><a href="/tickets/">Cancel</a></div>
+<div><h2>Device details <span class="ms-muted">(optional)</span></h2>
+<div class="ms-fields">{% include "_ticket_device_fields.html" %}</div></div>
+<div class="ms-actions"><a href="/tickets/">Cancel</a><button class="ms-button ms-button--primary" type="submit">Create repair</button><button type="submit" class="ms-button" name="add_photos" value="1">Create &amp; add photos</button></div>
 </form>
 </div>
 </section>
@@ -43,14 +43,6 @@
 </section>
 </form>
 <noscript><p class="ms-help">Each action saves only its section. Other entries stay on this page until you save them or leave the repair.</p></noscript>
-<div class="ms-actions repair-footer"><a href="{{ back }}">← Back to repairs</a></div>
-<details class="repair-disclosure"><summary>Delete repair…</summary>
-<form id="delete-repair" method="post" action="/tickets/{{ ticket.id }}/delete">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
-<input type="hidden" name="expected_closed" value="{{ 1 if ticket.closed else 0 }}">
-{% include "_delete_generation.html" %}
-<p>Delete repair #{{ ticket.id }}? {% if ticket.closed %}Parts used stay consumed.{% else %}Parts used return to stock.{% endif %} This also removes the photos listed in the Photos panel. This cannot be undone.</p>
-<button class="ms-button ms-button--danger" type="submit">Confirm delete</button></form></details>
 </div>
 {% include "_ticket_print.html" %}
 {% endif %}

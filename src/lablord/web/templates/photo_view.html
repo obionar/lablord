@@ -3,7 +3,7 @@
 {% block content %}
 {% set root = '/tickets/' ~ tid ~ '/photos' %}
 <section class="ms-panel" id="photo-view">
-<div class="ms-panel__header"><h1>Repair #{{ tid }} · Photo review</h1><a class="ms-button" href="{{ root }}">Gallery</a></div>
+<div class="ms-panel__header"><h1>Repair #{{ tid }} · Photo review</h1><a class="ms-underline" href="{{ root }}">Gallery</a></div>
 {% if selected|length == 1 %}
 <nav class="ms-subbar" aria-label="Photo navigation">
 {% if index %}<a class="ms-button" rel="prev" href="?photo={{ rows[index-1].id }}">← Previous</a>{% endif %}

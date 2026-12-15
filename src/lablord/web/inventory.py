@@ -1,11 +1,9 @@
-# Inventory web handlers (moved from lablord-inventory). Testable functions;
-# routes live in app.py. Shares Result/NotFound/_notice with the repair side.
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import bottle
 
 from .. import db, inventory as core
-from .common import Result, NotFound, _notice, _redirect, _edit_snapshot, _STALE_EDIT
+from .common import Result, _notice, _redirect, _edit_snapshot, _STALE_EDIT
 
 PAGE_LIMIT = 200
 PART_FIELDS = ("name", "category_id", "location_id", "value", "package", "notes", "datasheet_url")
@@ -30,7 +28,6 @@ NAMED = {
         "label": "Category",
         "noun": "category",
         "plural": "categories",
-        "filter": "category",
         "empty": "No parts in this category yet.",
         "unlink": "uncategorized",
         "get": core.get_category,
@@ -44,7 +41,6 @@ NAMED = {
         "label": "Location",
         "noun": "location",
         "plural": "locations",
-        "filter": "location",
         "empty": "No parts in this location yet.",
         "unlink": "unplaced",
         "get": core.get_location,
@@ -98,24 +94,8 @@ def _current_url():
         return "/"
 
 
-def _part(con, pid):
-    try:
-        return core.get_component(con, pid)
-    except core.NotFound:
-        raise NotFound(f"part {pid}")
-
-
 def _part_data(form):
-    return {
-        "name": form.get("name") or "",
-        "category_id": form.get("category") or "",
-        "location_id": form.get("location") or "",
-        "quantity": form.get("quantity") or "",
-        "value": form.get("value") or "",
-        "package": form.get("package") or "",
-        "notes": form.get("notes") or "",
-        "datasheet_url": form.get("datasheet_url") or "",
-    }
+    return {key: form.get(key.removesuffix("_id"), "") for key in (*PART_FIELDS, "quantity")}
 
 
 def _form_ref(value):
@@ -127,20 +107,22 @@ def _form_ref(value):
         raise core.ValidationError("Invalid selection.", "form")
 
 
-def _part_data_from_row(part):
-    return {k: (part[k] if part[k] is not None else "") for k in PART_FIELDS}
+def _part_fields(data):
+    return dict(name=data["name"], category=_form_ref(data["category_id"]), location=_form_ref(data["location_id"]),
+                value=data["value"], package=data["package"], notes=data["notes"], datasheet_url=data["datasheet_url"])
 
 
-def _part_kw(con, part, data, errors, notice, snapshot=None, *, htmx=False):
+def _part_kw(con, part, data=None, errors=None, notice=None, snapshot=None, *, htmx=False):
     return dict(
         part=part,
         delete_store=db.store_generation(con) if part and not htmx else None,
         edit_snapshot=_edit_snapshot("part", part, PART_FIELDS) if part and snapshot is None else snapshot,
-        data=data,
+        data=data if data is not None else {k: part[k] or "" for k in PART_FIELDS},
+        saved={k.removesuffix("_id"): part[k] for k in PART_FIELDS} if part and errors else None,
         errors=errors or {},
         notice=notice,
-        categories=[dict(r) for r in core.list_categories(con)],
-        locations=[dict(r) for r in core.list_locations(con)],
+        categories=core.list_categories(con),
+        locations=core.list_locations(con),
         action=f"/parts/{part['id']}" if part else "/parts/new",
         back_url="/parts/",
         back_label="Back to parts",
@@ -156,55 +138,38 @@ def _form_error(render, htmx, name, kw):
 
 # --- pages -----------------------------------------------------------------
 
-def parts_from_query(con, render, q):
+def parts_from_query(con, render, q, partial=False):
     category = _ref(q.get("category"))
     location = _ref(q.get("location"))
     stock = q.get("stock", "")
     if stock not in ("", "in", "out"):
         bottle.abort(400, "Invalid stock filter.")
-    return page_parts(con, render, q.get("q", "").strip(), category, location, stock, notice_for(q))
+    return page_parts(con, render, q.get("q", "").strip(), category, location, stock, notice_for(q), partial=partial)
 
 
-def page_parts(con, render, q="", category=None, location=None, stock="", notice=None):
-    rows = [dict(r) for r in core.list_components(con, search=q or None, category=category,
-                                                   location=location, stock=stock or None, limit=PAGE_LIMIT + 1)]
-    truncated = len(rows) > PAGE_LIMIT
-    rows = rows[:PAGE_LIMIT]
-    return Result(200, render(
-        "parts_list.html", parts=rows, truncated=truncated, q=q, category=category,
-        location=location, stock=stock, categories=[dict(r) for r in core.list_categories(con)],
-        locations=[dict(r) for r in core.list_locations(con)],
-        has_filters=bool(q or category is not None or location is not None or stock),
-        return_to=_current_url(), notice=notice,
-    ))
+def page_parts(con, render, q="", category=None, location=None, stock="", notice=None, *, partial=False):
+    rows = core.list_components(con, search=q, category=category, location=location, stock=stock, limit=PAGE_LIMIT + 1)
+    results = dict(parts=rows[:PAGE_LIMIT], truncated=len(rows) > PAGE_LIMIT, return_to=_current_url(),
+                   has_filters=bool(q or category is not None or location is not None or stock))
+    if partial:
+        return Result(200, render("_parts_results.html", **results))
+    return Result(200, render("parts_list.html", **results, q=q, category=category, location=location, stock=stock,
+                              categories=core.list_categories(con), locations=core.list_locations(con), notice=notice))
 
 
 def page_part(con, render, pid, notice=None):
-    part = _part(con, pid)
-    return Result(200, render("part_form.html", **_part_kw(con, part, _part_data_from_row(part), None, notice)))
+    return Result(200, render("part_form.html", **_part_kw(con, core.get_component(con, pid), notice=notice)))
 
 
 def page_part_new(con, render, category=None, location=None):
-    data = {"name": "", "category_id": category or "", "location_id": location or "",
-            "value": "", "package": "", "notes": "", "datasheet_url": ""}
-    return Result(200, render("part_new.html", **_part_kw(con, None, data, None, None)))
-
-
-def _named_row(con, spec, rid):
-    try:
-        return spec["get"](con, rid)
-    except core.NotFound:
-        raise NotFound(f"{spec['noun']} {rid}")
+    data = _part_data({"category": category or "", "location": location or ""})
+    return Result(200, render("part_new.html", **_part_kw(con, None, data)))
 
 
 def _named_kw(con, spec, rid, data, errors, notice, snapshot=None):
-    try:
-        with db.transaction(con, immediate=False):
-            row, delete_snapshot = spec["delete_scope"](con, rid)
-            rows = [dict(r) for r in core.list_components(con, **{spec["filter"]: rid},
-                                                         limit=PAGE_LIMIT + 1)]
-    except core.NotFound as e:
-        raise NotFound(str(e))
+    with db.transaction(con, immediate=False):
+        row, delete_snapshot = spec["delete_scope"](con, rid)
+        rows = core.list_components(con, **{spec["noun"]: rid}, limit=PAGE_LIMIT + 1)
     if data is None:
         data = {"name": row["name"], "notes": row["notes"] or ""}
     kw = _named_form(spec, data, errors, notice, row, snapshot)
@@ -218,24 +183,25 @@ def _named_form(spec, data, errors, notice, row=None, snapshot=None):
         snapshot = _edit_snapshot(spec["noun"], row, NAMED_FIELDS)
     return dict(
         spec=spec, row=row, data=data, errors=errors or {}, notice=notice, edit_snapshot=snapshot,
+        saved={k: row[k] for k in NAMED_FIELDS} if row and errors else None,
         action=f"/{spec['plural']}/{row['id'] if row else 'new'}", target=f"#{spec['noun']}-form",
         back_url=f"/{spec['plural']}/", back_label=f"Back to {spec['plural']}",
     )
 
 
-def page_named_list(kind, con, render, notice=None):
+def page_named_list(con, render, kind, notice=None):
     spec = NAMED[kind]
     return Result(200, render("named_list.html", spec=spec,
-                              rows=[dict(r) for r in spec["list"](con)], notice=notice))
+                               rows=spec["list"](con), notice=notice))
 
 
-def page_named(kind, con, render, rid, notice=None):
+def page_named(con, render, kind, rid, notice=None):
     spec = NAMED[kind]
     return Result(200, render("named_form.html",
                               **_named_kw(con, spec, rid, None, None, notice)))
 
 
-def page_named_new(kind, con, render):
+def page_named_new(con, render, kind):
     spec = NAMED[kind]
     return Result(200, render("named_new.html",
                               **_named_form(spec, {"name": "", "notes": ""}, None, None)))
@@ -246,11 +212,7 @@ def page_named_new(kind, con, render):
 def act_part_create(con, render, form, htmx):
     data = _part_data(form)
     try:
-        pid = core.create_component(
-            con, data["name"], category=_form_ref(data["category_id"]), location=_form_ref(data["location_id"]),
-            quantity=form.get("quantity") or 0, value=data["value"], package=data["package"],
-            notes=data["notes"], datasheet_url=data["datasheet_url"],
-        )
+        pid = core.create_component(con, quantity=data["quantity"] or 0, **_part_fields(data))
     except core.ValidationError as e:
         errors = {e.field or "form": str(e)}
         kw = _part_kw(con, None, data, errors, _notice("error", str(e)))
@@ -263,35 +225,30 @@ def act_part_save(con, render, pid, form, htmx):
     data = _part_data(form)
     try:
         with db.transaction(con):
-            if snapshot != _edit_snapshot("part", _part(con, pid), PART_FIELDS):
+            part = core.get_component(con, pid)
+            if snapshot != _edit_snapshot("part", part, PART_FIELDS):
                 raise core.ValidationError(_STALE_EDIT, "form")
-            core.update_component(con, pid, name=data["name"], category=_form_ref(data["category_id"]),
-                                  location=_form_ref(data["location_id"]), value=data["value"], package=data["package"],
-                                  notes=data["notes"], datasheet_url=data["datasheet_url"])
+            core.update_component(con, pid, **_part_fields(data))
     except core.ValidationError as e:
         errors = {e.field or "form": str(e)}
-        kw = _part_kw(con, _part(con, pid), data, errors, _notice("error", str(e)), snapshot, htmx=htmx)
+        kw = _part_kw(con, part, data, errors, _notice("error", str(e)), snapshot, htmx=htmx)
         return _form_error(render, htmx, "part", kw)
     return _redirect(f"/parts/{pid}?notice=part-saved", htmx)
 
 
 def act_part_adjust(con, render, pid, form, htmx):
-    _part(con, pid)
     return_to = _local_path(form.get("return_to"))
     if return_to == "/":
         return_to = "/parts/"
     message = None
     try:
-        delta = int(form.get("delta") or "")
-        core.adjust_quantity(con, pid, delta)
-    except ValueError:
-        message = "Adjustment must be a whole number."
+        core.adjust_quantity(con, pid, form.get("delta"))
     except core.ValidationError as e:
         message = str(e)
     if not htmx:
         code = "stock-failed" if message else "stock-adjusted"
         return Result(303, "", {"Location": _with_notice(return_to, code)})
-    part = _part(con, pid)
+    part = core.get_component(con, pid)
     if return_to == f"/parts/{pid}":
         body = render("_part_stock.html", part=part)
     else:
@@ -303,19 +260,18 @@ def act_part_adjust(con, render, pid, form, htmx):
     return Result(200, body + render("_notice_oob.html", notice=notice))
 
 
-def act_part_delete(con, render, pid, htmx):
-    part = _part(con, pid)
+def act_part_delete(con, render, pid, form, htmx):
     try:
         core.delete_component(con, pid)
     except core.ValidationError as e:
-        kw = _part_kw(con, part, _part_data_from_row(part), {}, _notice("error", str(e)))
+        kw = _part_kw(con, core.get_component(con, pid), notice=_notice("error", str(e)))
         return Result(409, render("part_form.html", **kw))
     return _redirect("/parts/?notice=part-deleted", htmx)
 
 
 # --- category and location actions -----------------------------------------
 
-def act_named_create(kind, con, render, form, htmx):
+def act_named_create(con, render, kind, form, htmx):
     spec = NAMED[kind]
     data = {"name": form.get("name") or "", "notes": form.get("notes") or ""}
     try:
@@ -327,13 +283,13 @@ def act_named_create(kind, con, render, form, htmx):
     return _redirect(f"/{kind}/{rid}?notice={spec['noun']}-created", htmx)
 
 
-def act_named_save(kind, con, render, rid, form, htmx):
+def act_named_save(con, render, kind, rid, form, htmx):
     spec = NAMED[kind]
     snapshot = form.get("edit_snapshot", "")
     data = {"name": form.get("name") or "", "notes": form.get("notes") or ""}
     try:
         with db.transaction(con):
-            row = _named_row(con, spec, rid)
+            row = spec["get"](con, rid)
             if snapshot != _edit_snapshot(spec["noun"], row, NAMED_FIELDS):
                 raise core.ValidationError(_STALE_EDIT, "form")
             spec["update"](con, rid, name=data["name"], notes=data["notes"])
@@ -346,12 +302,10 @@ def act_named_save(kind, con, render, rid, form, htmx):
     return _redirect(f"/{kind}/{rid}?notice={spec['noun']}-saved", htmx)
 
 
-def act_named_delete(kind, con, render, rid, form, htmx):
+def act_named_delete(con, render, kind, rid, form, htmx):
     spec = NAMED[kind]
     try:
         spec["delete"](con, rid, expected=form.get("delete_snapshot", ""))
-    except core.NotFound as e:
-        raise NotFound(str(e))
     except core.ValidationError as e:
         kw = _named_kw(con, spec, rid, None, None, _notice("error", str(e)))
         return Result(409, render("named_form.html", **kw))

@@ -5,13 +5,16 @@
 <p id="ticket-update-status" class="ms-sr-only" role="status"></p>
 <div id="ticket-update" class="ms-wrap" hidden>
   <div class="ms-notice ms-notice--warning">
-    <p id="ticket-update-message">Ticket updated elsewhere.</p>
+    <p id="ticket-update-message">Repair updated elsewhere.</p>
     <p>Reloading discards any unsaved edits.</p>
-    <button id="ticket-update-reload" class="ms-button" type="button">Reload ticket</button>
+    <button id="ticket-update-reload" class="ms-button" type="button">Reload repair</button>
   </div>
 </div>
 <script src="/static/ticket-update.js" defer></script>
 {% endif %}
 <div id="ticket-form" {% if ticket %}class="repair-ticket"{% endif %}>{% include "_ticket_form.html" %}</div>
-{% if ticket and photos is defined %}{% include "_photos.html" %}{% endif %}
+{% if ticket %}
+{% if photos is defined %}{% include "_photos.html" %}{% endif %}
+{% include "_ticket_footer.html" %}
+{% endif %}
 {% endblock %}
