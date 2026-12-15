@@ -21,7 +21,7 @@ Read README.md. The core package is the single authority for state rules; CLI, w
 ## Constraints
 
 - Python, stdlib-first; ordinary CLI operations import no third-party modules. Project dependencies are pinned in `requirements.txt` and installed only into `.venv` by `bin/setup-venv`; photo processing uses Pillow and the web uses Bottle, Jinja2 and MarkupSafe. Use the project `.venv` for all app Python commands; do not install app dependencies system-wide or into another venv.
-- SQLite one file per data dir (`lablord.db`, schema v5, seven tables); prices as integer cents (never float); `tickets.customer_id` nullable; older repair DBs migrate in `connect()`.
+- SQLite one file per data dir (`lablord.db`, schema v6, seven tables); prices as integer cents (never float); `tickets.customer_id` nullable; older repair DBs migrate in `connect()`.
 - Repair state rules (server-enforced): toggles settable only while closed; picked-up yes→no auto-reopens and resets repaired; prices locked only while closed AND paid; any price edit clears paid; total derived, never writable.
 - Ticket-parts rules (server-enforced): add consumes stock atomically, remove restores; lines lock under the same closed+paid rule; deleting an open ticket restores its parts, a closed ticket keeps them consumed; a part used in any ticket cannot be deleted. `parts_cents` stays manual.
 - Inventory rules: quantity whole 0…1,000,000,000 (SQLite CHECK/triggers + core validation); `adjust_quantity`/`_move_stock` atomic conditional UPDATE; category/location deletes SET NULL; names unique case-insensitively; search `ifold`, ANDed terms, 500-char cap.

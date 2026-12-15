@@ -1,4 +1,6 @@
 import io
+import sqlite3
+from contextlib import closing
 from unittest.mock import patch
 
 from PIL import Image
@@ -14,11 +16,16 @@ class Photos(Store):
         self.tid = core.create_ticket(self.con, self.cid)
 
     def test_v4_upgrade_preserves_repair(self):
-        self.con.executescript("DROP TABLE IF EXISTS ticket_photos; PRAGMA user_version=4;")
-        self.con.close()
-        con = db.connect(self.root, create=False)
+        old = self.root / "v4"
+        old.mkdir()
+        with closing(sqlite3.connect(old / db.FILENAME)) as source:
+            source.executescript(db.SCHEMA)
+            source.execute("INSERT INTO customers(id,name) VALUES (?, 'Lee')", (self.cid,))
+            source.execute("INSERT INTO tickets(id,customer_id) VALUES (?,?)", (self.tid, self.cid))
+            source.commit()
+        con = db.connect(old, create=False)
         self.addCleanup(con.close)
-        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 5)
+        self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
         self.assertEqual(core.get_ticket(con, self.tid)["customer_id"], self.cid)
         self.assertEqual(con.execute("SELECT * FROM ticket_photos").fetchall(), [])
 

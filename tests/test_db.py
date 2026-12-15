@@ -74,11 +74,10 @@ class Migration(Scratch):
         self.assertEqual(schema_map(migrated), schema_map(fresh))
 
     def test_v2_upgrade(self):
-        con = db.connect(self.root)
+        con = sqlite3.connect(self.root / db.FILENAME)
+        con.executescript(db._REPAIR_TABLES)
         con.execute("INSERT INTO customers (name) VALUES ('Ada')")
         con.execute("INSERT INTO tickets (customer_id, parts_cents) VALUES (1, 4500)")
-        for table in ("ticket_photos", "ticket_parts", "components", "categories", "locations"):
-            con.execute(f"DROP TABLE {table}")
         con.execute("PRAGMA user_version=2")
         con.commit()
         con.close()

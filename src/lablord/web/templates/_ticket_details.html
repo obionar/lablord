@@ -3,7 +3,7 @@
 <div class="ms-panel__header">
 {% set device = [ticket.brand, ticket.model]|select|join(' ') or ticket.device_type %}
 <h1 id="repair-title" tabindex="-1">Repair #{{ ticket.id }}{% if device %} · {{ device }}{% endif %}
-<span class="ms-badge status-{{ 'closed' if ticket.closed else 'open' }}">{{ 'Closed' if ticket.closed else 'Open' }}</span></h1>
+<span class="ms-badge status-{{ 'closed' if ticket.closed else 'open' }}">{{ 'Closed' if ticket.closed else ('Waiting for parts' if ticket.waiting_parts else 'Open') }}</span></h1>
 <button type="button" class="ms-underline js-picker" hidden onclick="window.print()">Print summary</button>
 </div>
 <input type="hidden" name="details_snapshot" value="{{ snapshots.details }}">

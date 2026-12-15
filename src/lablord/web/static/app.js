@@ -98,11 +98,12 @@ window.addEventListener("pageshow", () => refreshSaves(document));
 document.addEventListener("input", function ({target}) {
   if (target.matches("textarea.ms-autofit")) autofit(target);
   if (target.dataset.filterSelect) filterPicker(target);
-  if (target.id === "parts" || target.id === "repair") showPricePreview();
+  if (target.id === "diagnosis" || target.id === "parts" || target.id === "repair") showPricePreview();
 });
 function showPricePreview() {
   var p = document.getElementById("parts"), r = document.getElementById("repair"), t = document.getElementById("total");
-  if (!p || !r || !t) return;
+  var d = document.getElementById("diagnosis");
+  if (!p || !r || !t || !d) return;
   function cents(input) {
     var v = input.trim();
     if (!/^(?:\d{1,17}(?:\.\d{0,2})?|\.\d{1,2})$/.test(v)) return null;
@@ -110,12 +111,12 @@ function showPricePreview() {
     var n = BigInt(pair[0] || 0) * 100n + BigInt((pair[1] || "").padEnd(2, "0"));
     return n <= 9223372036854775807n ? n : null;
   }
-  var a = cents(p.value), b = cents(r.value);
-  if (a === null || b === null) {
+  var a = cents(p.value), b = cents(r.value), fee = cents(d.value);
+  if (a === null || b === null || fee === null) {
     t.parentElement.hidden = true;
     return;
   }
-  var sum = a + b;
+  var sum = a + b + fee;
   t.value = String(sum / 100n) + "." + String(sum % 100n).padStart(2, "0");
   t.parentElement.hidden = t.value === document.getElementById("saved-total").value;
 }

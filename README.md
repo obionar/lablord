@@ -46,15 +46,15 @@ For a portable single-directory setup, keep the shop in `data/` and move it with
 ```text
 lablord [--data-dir PATH] COMMAND
   customers list   [--search Q] [--json]
-  customers add    --name N [--phone --mail --location --notes] [--json]
+  customers add    --name N [--company --phone --mail --location --notes] [--json]
   customers show   ID [--json]
-  customers edit   ID [--name --phone --mail --location --notes]
+  customers edit   ID [--name --company --phone --mail --location --notes]
   customers delete ID [--cascade [--expected-cascade SNAPSHOT]] [--yes]
-  tickets   list   [--search Q] [--status open|closed] [--picked-up | --awaiting-pickup] [--unpaid] [--customer ID] [--json]
-  tickets   new    --customer ID [--device-type --brand --model --serial --issue] [--json]
+  tickets   list   [--search Q] [--status open|waiting|overdue|closed] [--picked-up | --awaiting-pickup] [--unpaid] [--customer ID] [--json]
+  tickets   new    --customer ID [--device-type --brand --model --serial --issue --diagnosis-report] [--json]
   tickets   show   ID [--json]
-  tickets   edit   ID [--device-type --brand --model --serial --issue --report] [--parts X --repair Y]
-  tickets   set    ID (--status open|closed | --picked-up yes|no | --paid yes|no | --repaired yes|no)
+  tickets   edit   ID [--device-type --brand --model --serial --issue --diagnosis-report --report] [--diagnosis X --parts Y --repair Z]
+  tickets   set    ID (--status open|waiting|closed | --picked-up yes|no | --paid yes|no | --repaired yes|no)
   tickets   parts  list TID [--json]
   tickets   parts  add TID --part ID [--qty N]
   tickets   parts  set-qty TID --part ID --qty N [--expected-qty OLD]
@@ -93,10 +93,14 @@ For code changes and container troubleshooting, also install `skills/lablord-dev
 
 Repairs:
 
+- Company is optional and searchable in customers and repairs. Customer notes are for internal descriptions.
+- Diagnosis report (`--diagnosis-report`) is internal. Only the final report (`--report`) appears on the customer printout, with the three charges. Private fields are still available to the operator, exports and backups.
+- Waiting for parts (`--status waiting`) remains open. Use `--status open` to resume work. The overdue filter shows open tickets at least seven full days from intake, including waiting tickets.
+- Paid and picked-up times are recorded in UTC on each transition to yes, cleared on reversal. Historical flags without reliable timestamps keep unknown dates.
 - A ticket is `open` or `closed`. Picked-up / paid / repaired toggles are settable only while closed.
 - Picked-up yes→no means the device came back: the ticket auto-reopens and repaired resets to no.
 - Prices lock only while closed AND paid. Reopen to edit a price; any price edit clears paid→no.
-- `total = parts + repair` is derived, never stored or writable. Prices are integer cents (no float).
+- `total = diagnosis + parts + labour` is derived, never stored or writable. Prices are integer cents (no float).
 - A ticket requires a customer at creation. Deleting a customer retains repairs and attached photos by default (`customer_id` NULL); `--cascade` deletes their tickets too.
 - Cascade deletion stops if the linked repair set or its open/closed state changes after confirmation. Agents should read `cascade_snapshot` from `customers show ID --json`, confirm that scope, and pass it as `--expected-cascade` on the delete command.
 
@@ -120,7 +124,7 @@ Definitions: pending repairs = open tickets; pending payments = picked-up + unpa
 
 ## Data model
 
-One SQLite file (`lablord.db`) per data dir, seven tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket) and `ticket_photos` (metadata and storage keys). Schema version tracked via `PRAGMA user_version` (v5; back up before first use because opening a v4 store automatically adds the photo table); foreign keys enforced per connection.
+One SQLite file (`lablord.db`) per data dir, seven tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket) and `ticket_photos` (metadata and storage keys). Schema version tracked via `PRAGMA user_version` (v6; stop older writers and back up before first use, including CLI reads, because opening an older store migrates it automatically); foreign keys enforced per connection.
 
 The v4 migration prevents IDs from being reused going forward. It cannot recover IDs already deleted before migration, so close old tabs and discard old record links before upgrading.
 
@@ -257,7 +261,9 @@ PYTHONPATH=src .venv/bin/python -m lablord.repairflow old.db newer.db
 
 The default preview is disposable. The output directory must not exist. Keep it outside source control and sync folders. This does not merge into a running shop or provision an operator. Review the result with `bin/lablord --data-dir /private/new-directory stats` before any cutover.
 
-IDs are local to each source; old IDs remain in notes and reports. Same-name customers stay separate. Deleted customers are skipped; dangling links abort conversion. Legacy work/contact history goes into reports; legacy quotes or transactions require manual reconciliation. For the newer format, diagnosis plus labour becomes repair price; parts use selling price. Closed free/waived work is settled at zero, with original figures in the report. Shipped and delivered count as picked up. Only completed repairs marked repaired get the repaired flag. Partial payments and photos require separate handling. Parts and payments are report details, not inventory or a ledger. No accounts, tokens or audit tables are imported.
+IDs are local to each source; old IDs remain in notes and reports. Same-name customers stay separate. Deleted customers are skipped; dangling links abort conversion. Legacy work/contact history stays in the private import history; legacy quotes or transactions require manual reconciliation. For the newer format, diagnosis and labour are separate charges; parts use selling price. Closed free/waived work is settled at zero, with original figures in the report. Shipped and delivered count as picked up. Only completed repairs marked repaired get the repaired flag. Partial payments and photos require separate handling. Parts and payments are private history details, not inventory or a ledger. No accounts, tokens or audit tables are imported.
+
+When upgrading a v5 conversion, the original combined RepairFlow text stays in a private, collapsed history. The upgrader splits labelled diagnosis and final text where possible, and splits the diagnosis charge out of labour only if the saved amounts match. The total is unchanged. Review inferred final reports before printing: explicitly approve the final report in the editor and save, or set `tickets edit ID --report TEXT` to supply the reviewed customer copy. Ambiguous history stays private. Do not reconvert or append the same tickets.
 
 ## License
 

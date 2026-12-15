@@ -12,7 +12,7 @@
 <div class="ms-field ticket-search"><label class="ms-sr-only" for="q">Search repairs</label>
 <input id="q" name="q" type="search" placeholder="#, customer, device, serial" value="{{ q }}" hx-get="/tickets/" hx-trigger="input changed delay:150ms, search"></div>
 {% for key, label, selected, options in [
-  ('status', 'Status', status, [('', 'Any status'), ('open', 'Open'), ('closed', 'Closed')]),
+  ('status', 'Status', status, [('', 'Any status'), ('open', 'Open'), ('waiting', 'Waiting for parts'), ('overdue', 'Overdue (7+ days)'), ('closed', 'Closed')]),
   ('picked', 'Picked up', picked, [('', 'Any pickup'), ('yes', 'Picked up'), ('no', 'Not picked up')]),
   ('paid', 'Payment', paid, [('', 'Any payment'), ('yes', 'Paid'), ('no', 'Unpaid')])] %}
 <div class="ms-field"><label class="ms-sr-only" for="{{ key }}">{{ label }}</label>

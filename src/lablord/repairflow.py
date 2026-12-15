@@ -33,20 +33,24 @@ def legacy(src, dest, customers, counts):
         counts["tickets"] += 1
 
 
-def ticket(dest, customers, r, report, device, closed, returned, settled, repaired, parts, service):
+def ticket(dest, customers, r, report, device, closed, returned, settled, repaired, parts, service,
+           *, fee=0, paid_at=None, picked_up_at=None, waiting=False, diagnosis=None, final=None):
     require(r["customer_id"] in customers, "Missing or deleted ticket customer")
     tid = core.create_ticket(dest, customers[r["customer_id"]], device_type=r["device_type"],
                              brand=r["brand"], model=r["model"], serial=device["serial"],
-                             reported_issue=r["reported_issue"], repair_report=report)
-    core.update_prices(dest, tid, parts, service)
+                             reported_issue=r["reported_issue"], diagnosis_report=diagnosis, repair_report=final)
+    core.update_prices(dest, tid, parts, service, fee)
     if closed:
         core.set_status(dest, tid, "closed")
         for field, value in (("picked_up", returned), ("paid", settled), ("repaired", repaired)):
             core.set_toggle(dest, tid, field, int(value))
     else:
         require(not (returned or settled or repaired), "Incompatible open ticket flags")
-    dest.execute("UPDATE tickets SET created_at=datetime(?), updated_at=datetime(?) WHERE id=?",
-                 (r["created_at"], r["updated_at"], tid))
+        if waiting:
+            core.set_status(dest, tid, "waiting")
+    dest.execute("UPDATE tickets SET created_at=datetime(?), updated_at=datetime(?), import_history=?, "
+                 "paid_at=datetime(?), picked_up_at=datetime(?) WHERE id=?",
+                 (r["created_at"], r["updated_at"], report, paid_at, picked_up_at, tid))
 
 
 def repairs(src, dest, customers, counts):
@@ -60,12 +64,13 @@ def repairs(src, dest, customers, counts):
         closed = r["closed_at"] is not None
         delivery, payment = r["delivery_status"], r["payment_status"]
         require(delivery in ("in_shop", "picked_up", "shipped", "delivered"), "Unknown delivery")
-        payments = src.execute("SELECT * FROM payments WHERE repair_id=? ORDER BY id", (r["id"],)).fetchall()
+        payments = src.execute("SELECT amount_cents, method, note, paid_at, datetime(paid_at) AS paid_at_utc "
+                               "FROM payments WHERE repair_id=? ORDER BY id", (r["id"],)).fetchall()
         items = src.execute("SELECT * FROM parts WHERE repair_id=? ORDER BY id", (r["id"],))
         paid = sum(p["amount_cents"] for p in payments)
         parts = r["parts_price_cents"]
-        service = r["diagnosis_cents"] + r["labour_cents"]
-        total = parts + service
+        fee, service = r["diagnosis_cents"], r["labour_cents"]
+        total = parts + service + fee
         require(paid == r["amount_paid_cents"] and (
             (payment == "paid" and paid == total) or (payment == "free" and total == paid == 0)
             or (payment == "waived" and not paid) or (payment == "unpaid" and not paid)),
@@ -89,9 +94,14 @@ def repairs(src, dest, customers, counts):
         for p in payments:
             details.append(f"{p['paid_at']} {p['method']}: {p['amount_cents']} cents {p['note'] or ''}")
         if payment == "waived":
-            parts = service = 0  # Original quote stays in the report, not revenue.
+            parts = service = fee = 0  # Keep the original quote only in private history.
         ticket(dest, customers, r, text(*details), d, closed, delivery != "in_shop",
-               closed and payment != "unpaid", r["repair_status"] == "completed_repaired", parts, service)
+               closed and payment != "unpaid", r["repair_status"] == "completed_repaired", parts, service,
+               fee=fee, diagnosis=r["diagnosis_report"], final=r["final_report"],
+               waiting=r["repair_status"] == "waiting_parts",
+               picked_up_at=r["delivered_at"] if delivery != "in_shop" else None,
+               paid_at=max((p["paid_at_utc"] for p in payments if p["paid_at_utc"]), default=None)
+               if payment == "paid" else None)
         counts["repairs"] += 1
 
 
@@ -119,8 +129,9 @@ def convert(sources, output):
                         if "deleted_at" in c.keys() and c["deleted_at"] is not None:
                             counts["deleted_skipped"] += 1
                             continue
+                        company, notes = db.split_company(c["notes"])
                         cid = core.add_customer(dest, c["name"], phone=c["phone"], mail=c["email"],
-                                                location=c["address"], notes=text(c["notes"],
+                                                location=c["address"], company=company, notes=text(notes,
                                                 f"RepairFlow {kind} customer #{c['id']}"))
                         dest.execute("UPDATE customers SET created_at=datetime(?) WHERE id=?", (c["created_at"], cid))
                         customers[c["id"]] = cid

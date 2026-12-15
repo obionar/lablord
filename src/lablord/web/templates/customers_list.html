@@ -7,7 +7,7 @@
 <div class="ms-panel__body">
 <form method="get" action="/customers/" role="search" class="ms-toolbar ms-toolbar--stacked" hx-sync="closest form:replace">
 <div class="ms-cluster ms-cluster--end">
-<div class="ms-field"><label class="ms-sr-only" for="q">Search customers</label><input id="q" name="q" type="search" placeholder="name, phone, mail, location…" value="{{ q }}" hx-get="/customers/" hx-push-url="true" hx-trigger="input changed delay:150ms, search" hx-target="#customers-results" hx-select="#customers-results > *" hx-swap="innerHTML" hx-select-oob="#customers-status"></div>
+<div class="ms-field"><label class="ms-sr-only" for="q">Search customers</label><input id="q" name="q" type="search" placeholder="name, company, phone, mail, location…" value="{{ q }}" hx-get="/customers/" hx-push-url="true" hx-trigger="input changed delay:150ms, search" hx-target="#customers-results" hx-select="#customers-results > *" hx-swap="innerHTML" hx-select-oob="#customers-status"></div>
 <button class="ms-button ms-button--primary" type="submit">Find</button>
 </div>
 </form>

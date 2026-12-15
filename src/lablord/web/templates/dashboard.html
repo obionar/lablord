@@ -2,10 +2,14 @@
 {% block title %}Dashboard — {{ shop_name }}{% endblock %}
 {% block content %}
 <div class="ms-cluster repair-page-heading"><h1>Dashboard</h1><a class="ms-underline" href="/tickets/new">New repair</a></div>
+<div class="ms-cluster"><a class="ms-underline" href="/tickets/?status=waiting">Waiting for parts</a>
+<a class="ms-underline" href="/tickets/?status=overdue">Overdue (7+ days)</a></div>
 <div class="ms-grid repair-queue">
 {% for title, count, url, queue in queues %}
 <section class="ms-panel"><div class="ms-panel__header"><h2>{{ title }} <span class="ms-muted">({{ count }})</span></h2></div><div class="ms-panel__body">
-{% if queue %}<ul role="list">{% for t in queue %}<li><a href="/tickets/{{ t.id }}?back={{ url|urlencode }}">#{{ t.id }} · {{ [t.brand, t.model, t.device_type]|select|join(' ') or 'Repair' }}</a>{% if t.customer_name %}<span class="repair-row-meta">{{ t.customer_name }}</span>{% endif %}</li>{% endfor %}</ul>
+{% if queue %}<ul role="list">{% for t in queue %}<li><a href="/tickets/{{ t.id }}?back={{ url|urlencode }}">#{{ t.id }} · {{ [t.brand, t.model, t.device_type]|select|join(' ') or 'Repair' }}</a>{% if t.customer_name %}<span class="repair-row-meta">{{ t.customer_name }}</span>{% endif %}
+{% if t.waiting_parts %}<span class="repair-row-meta">Waiting for parts</span>{% endif %}
+{% if not t.closed and t.days_open >= 7 %}<span class="repair-row-meta">Overdue · {{ t.days_open }}d</span>{% endif %}</li>{% endfor %}</ul>
 <a href="{{ url }}">View all<span class="ms-sr-only"> {{ title|lower }}</span> →</a>{% else %}<p class="ms-muted">No repairs in this queue.</p>{% endif %}
 </div></section>
 {% endfor %}

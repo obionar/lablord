@@ -6,14 +6,15 @@
 <input type="hidden" name="_csrf" value="{{ csrf }}">
 <div>
 <div class="ms-field"><label class="ms-label" for="customer">Customer (required)</label>
-<div class="ms-field js-picker" hidden><label class="ms-label" for="customer-search">Search by name or phone</label><input id="customer-search" type="search" data-filter-select="customer" autocomplete="off"></div>
-<select id="customer" name="customer"><option value="">Choose a customer…</option>{% for c in customers %}<option value="{{ c.id }}" {% if customer_id == c.id %}selected{% endif %}>{{ c.name }}{% if c.phone %} — {{ c.phone }}{% else %} — #{{ c.id }}{% endif %}</option>{% endfor %}</select>
+<div class="ms-field js-picker" hidden><label class="ms-label" for="customer-search">Search by name, company or phone</label><input id="customer-search" type="search" data-filter-select="customer" autocomplete="off"></div>
+<select id="customer" name="customer"><option value="">Choose a customer…</option>{% for c in customers %}<option value="{{ c.id }}" {% if customer_id == c.id %}selected{% endif %}>{{ c.name }}{% if c.company %} · {{ c.company }}{% endif %}{% if c.phone %} — {{ c.phone }}{% else %} — #{{ c.id }}{% endif %}</option>{% endfor %}</select>
 </div>
-<details class="repair-disclosure" {% if data.new_customer_name or data.new_customer_phone or not customers %}open{% endif %}>
+<details class="repair-disclosure" {% if data.new_customer_name or data.new_customer_phone or data.new_customer_company or not customers %}open{% endif %}>
 <summary>New customer instead</summary>
 <p class="ms-help">Leave the existing customer blank and enter a name to create a customer.</p>
 <div class="ms-fields">
 <div class="ms-field"><label class="ms-label" for="new_customer_name">Name</label><input id="new_customer_name" name="new_customer_name" value="{{ data.new_customer_name or '' }}"></div>
+<div class="ms-field"><label class="ms-label" for="new_customer_company">Company <span class="ms-muted">(optional)</span></label><input id="new_customer_company" name="new_customer_company" value="{{ data.new_customer_company or '' }}"></div>
 <div class="ms-field"><label class="ms-label" for="new_customer_phone">Phone <span class="ms-muted">(optional)</span></label><input id="new_customer_phone" name="new_customer_phone" type="tel" value="{{ data.new_customer_phone or '' }}"></div>
 </div>
 </details>

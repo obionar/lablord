@@ -25,12 +25,16 @@ def _emit(args, data, human):
 
 
 def _customer_line(c):
-    return f"{c['id']:>4}  {c['name']:<20} {c['phone'] or '':<12} {c['mail'] or ''}"
+    return f"{c['id']:>4}  {c['name']:<20} {c['phone'] or '':<12} {c['mail'] or ''} {c['company'] or ''}".rstrip()
 
 
 def _ticket_line(t):
-    total = t["parts_cents"] + t["repair_cents"]
+    total = core.total_cents(t)
     flags = ("P" if t["picked_up"] else "-") + ("$" if t["paid"] else "-") + {1: "R", 0: "r"}[t["repaired"]]
+    if t["waiting_parts"]:
+        flags += " waiting"
+    if (t.get("days_open") or 0) >= 7:
+        flags += f" overdue ({t['days_open']}d)"
     name = t.get("customer_name") or "(anonymized)"
     return f"{t['id']:>4}  {t['status']:<6} {flags}  {name:<18} {t['device_type'] or '':<10} {money.format_cents(total):>9}"
 
@@ -139,7 +143,7 @@ def _build_parser():
 
     tick, listing, new, edit, delete = _record_commands(sub, "tickets", core.TICKET_FIELDS)
     listing.add_argument("--search")
-    listing.add_argument("--status", choices=["open", "closed"])
+    listing.add_argument("--status", choices=["open", "closed", "waiting", "overdue"])
     pickup = listing.add_mutually_exclusive_group()
     pickup.add_argument("--picked-up", action="store_true")
     pickup.add_argument("--awaiting-pickup", action="store_true", help="closed, not yet picked up")
@@ -149,11 +153,12 @@ def _build_parser():
     new.add_argument("--json", action="store_true")
     edit.add_argument("--parts")
     edit.add_argument("--repair")
+    edit.add_argument("--diagnosis")
     delete.add_argument("--expected-photos", help="photo_snapshot from tickets show --json")
     p = tick.add_parser("set")
     p.add_argument("id", type=int)
     g = p.add_mutually_exclusive_group(required=True)
-    g.add_argument("--status", choices=["open", "closed"])
+    g.add_argument("--status", choices=["open", "waiting", "closed"])
     for field in core.TOGGLES:
         g.add_argument("--" + field.replace("_", "-"), choices=["yes", "no"])
     tp = tick.add_parser("parts").add_subparsers(dest="parts_action", required=True)
@@ -283,8 +288,8 @@ def _dispatch(con, args):
                 core.set_ticket_part_qty(con, args.id, args.part, args.qty, expected_qty=args.expected_qty)
                 print(f"ticket {args.id}: part {args.part} quantity set to {args.qty}")
         elif action == "list":
-            if args.awaiting_pickup and args.status == "open":
-                raise ValueError("--awaiting-pickup cannot be combined with --status open")
+            if args.awaiting_pickup and args.status in ("open", "waiting", "overdue"):
+                raise ValueError(f"--awaiting-pickup cannot be combined with --status {args.status}")
             status = "closed" if args.awaiting_pickup else args.status
             picked_up = 0 if args.awaiting_pickup else 1 if args.picked_up else None
             rows = _ticket_rows(core.list_tickets(con, search=args.search, status=status,
@@ -297,23 +302,24 @@ def _dispatch(con, args):
             t = dict(core.get_ticket(con, args.id))
             t["photo_count"], t["photo_snapshot"] = core.ticket_photo_scope(con, args.id)
             t["status"] = "closed" if t["closed"] else "open"
-            t["total_cents"] = t["parts_cents"] + t["repair_cents"]
+            t["total_cents"] = core.total_cents(t)
             if args.json:
                 print(json.dumps(t))
             else:
                 print("\n".join(f"{k}: {v}" for k, v in t.items()))
         elif action == "edit":
             fields = _fields(args, core.TICKET_FIELDS)
-            change_prices = args.parts is not None or args.repair is not None
+            change_prices = any(v is not None for v in (args.parts, args.repair, args.diagnosis))
             if not fields and not change_prices:
                 raise ValueError("No fields to change.")
             if change_prices:
                 t = core.get_ticket(con, args.id)
                 parts = money.parse_cents(args.parts) if args.parts is not None else t["parts_cents"]
                 repair = money.parse_cents(args.repair) if args.repair is not None else t["repair_cents"]
-                core.update_prices(con, args.id, parts, repair)
+                diagnosis = money.parse_cents(args.diagnosis) if args.diagnosis is not None else None
+                core.update_prices(con, args.id, parts, repair, diagnosis)
             if fields:
-                core.edit_ticket(con, args.id, **fields)
+                core.edit_ticket(con, args.id, approve_report=args.repair_report is not None, **fields)
             print(f"ticket {args.id} updated")
         elif action == "set":
             if args.status:

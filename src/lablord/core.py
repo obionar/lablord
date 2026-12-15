@@ -8,8 +8,8 @@ class RuleError(Exception):
 
 
 TOGGLES = ("picked_up", "paid", "repaired")
-CUSTOMER_FIELDS = ("name", "phone", "mail", "location", "notes")
-TICKET_FIELDS = ("device_type", "brand", "model", "serial", "reported_issue", "repair_report")
+CUSTOMER_FIELDS = ("name", "phone", "mail", "location", "notes", "company")
+TICKET_FIELDS = ("device_type", "brand", "model", "serial", "reported_issue", "repair_report", "diagnosis_report")
 
 
 def get_customer(con, cid):
@@ -26,6 +26,10 @@ def get_ticket(con, tid):
     return row
 
 
+def total_cents(t):
+    return t["parts_cents"] + t["repair_cents"] + t["diagnosis_cents"]
+
+
 def prices_locked(t):
     return bool(t["closed"]) and bool(t["paid"])
 
@@ -36,8 +40,9 @@ def add_customer(con, name, **fields):
     if not name:
         raise RuleError("customer name is required")
     cur = con.execute(
-        "INSERT INTO customers (name, phone, mail, location, notes) VALUES (?,?,?,?,?)",
-        (name, fields.get("phone"), fields.get("mail"), fields.get("location"), fields.get("notes")),
+        "INSERT INTO customers (name, phone, mail, location, notes, company) VALUES (?,?,?,?,?,?)",
+        (name, fields.get("phone"), fields.get("mail"), fields.get("location"), fields.get("notes"),
+         fields.get("company")),
     )
     return cur.lastrowid
 
@@ -100,17 +105,19 @@ def delete_customer(con, cid, cascade=False, *, expected_cascade=None):
 def create_ticket(con, customer_id, **fields):
     get_customer(con, customer_id)
     cur = con.execute(
-        "INSERT INTO tickets (customer_id, device_type, brand, model, serial, reported_issue, repair_report) "
-        "VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO tickets (customer_id, device_type, brand, model, serial, reported_issue, repair_report, diagnosis_report) "
+        "VALUES (?,?,?,?,?,?,?,?)",
         (customer_id, *(fields.get(k) for k in TICKET_FIELDS)),
     )
     return cur.lastrowid
 
 
 @db.atomic
-def edit_ticket(con, tid, **fields):
+def edit_ticket(con, tid, *, approve_report=False, **fields):
     get_ticket(con, tid)
     sets = {k: fields[k] for k in TICKET_FIELDS if k in fields}
+    if approve_report and "repair_report" in sets:
+        sets["report_needs_review"] = 0
     if not sets:
         return
     clause = ", ".join(f"{k}=?" for k in sets)
@@ -121,9 +128,10 @@ def edit_ticket(con, tid, **fields):
 
 @db.atomic
 def set_status(con, tid, status):
-    if status not in ("open", "closed"):
-        raise RuleError("status must be open or closed")
-    change = "closed=0, repaired=0" if status == "open" else "closed=1"
+    if status not in ("open", "waiting", "closed"):
+        raise RuleError("status must be open, waiting or closed")
+    change = "closed=1, waiting_parts=0" if status == "closed" else (
+        "closed=0, repaired=0, waiting_parts=" + ("1" if status == "waiting" else "0"))
     if not con.execute(f"UPDATE tickets SET {change}, updated_at=datetime('now') WHERE id=?", (tid,)).rowcount:
         raise RuleError(f"no ticket {tid}")
 
@@ -137,29 +145,36 @@ def set_toggle(con, tid, field, value):
     t = get_ticket(con, tid)
     if not t["closed"]:
         raise RuleError("toggles can only be set on a closed ticket")
-    if field == "picked_up" and t["picked_up"] == 1 and value == 0:
+    if t[field] == value:
+        return
+    if field == "picked_up" and not value:
         con.execute(
-            "UPDATE tickets SET picked_up=0, closed=0, repaired=0, updated_at=datetime('now') WHERE id=?",
+            "UPDATE tickets SET picked_up=0, picked_up_at=NULL, closed=0, repaired=0, updated_at=datetime('now') WHERE id=?",
             (tid,),
         )
     else:
-        con.execute(
-            f"UPDATE tickets SET {field}=?, updated_at=datetime('now') WHERE id=?", (value, tid)
-        )
+        stamp = ""
+        if field in ("paid", "picked_up"):
+            stamp = f", {field}_at=" + ("datetime('now')" if value else "NULL")
+        con.execute(f"UPDATE tickets SET {field}=?{stamp}, updated_at=datetime('now') WHERE id=?", (value, tid))
 
 
 @db.atomic
-def update_prices(con, tid, parts_cents, repair_cents):
+def update_prices(con, tid, parts_cents, repair_cents, diagnosis_cents=None):
     t = get_ticket(con, tid)
     if prices_locked(t):
         raise RuleError("prices are locked while the ticket is closed and paid")
-    if not all(type(v) is int and 0 <= v <= money.MAX_CENTS for v in (parts_cents, repair_cents)):
+    if diagnosis_cents is None:
+        diagnosis_cents = t["diagnosis_cents"]
+    charges = (parts_cents, repair_cents, diagnosis_cents)
+    if not all(type(v) is int and 0 <= v <= money.MAX_CENTS for v in charges):
         raise RuleError("prices must be non-negative integer cents within range")
-    if (t["parts_cents"], t["repair_cents"]) == (parts_cents, repair_cents):
+    if (t["parts_cents"], t["repair_cents"], t["diagnosis_cents"]) == charges:
         return
     con.execute(
-        "UPDATE tickets SET parts_cents=?, repair_cents=?, paid=0, updated_at=datetime('now') WHERE id=?",
-        (parts_cents, repair_cents, tid),
+        "UPDATE tickets SET parts_cents=?, repair_cents=?, diagnosis_cents=?, paid=0, paid_at=NULL, "
+        "updated_at=datetime('now') WHERE id=?",
+        (*charges, tid),
     )
 
 
@@ -259,7 +274,8 @@ def list_customers(con, search=None, limit=None):
     if search:
         p = db.like_pattern(search)
         sql += " WHERE ifold(name) LIKE ? ESCAPE '\\' OR ifold(phone) LIKE ? ESCAPE '\\' OR ifold(mail) LIKE ? ESCAPE '\\' OR ifold(location) LIKE ? ESCAPE '\\'"
-        params += [p, p, p, p]
+        sql += " OR ifold(company) LIKE ? ESCAPE '\\'"
+        params += [p] * 5
     sql += " ORDER BY id"
     if limit:
         sql += " LIMIT ?"
@@ -268,10 +284,11 @@ def list_customers(con, search=None, limit=None):
 
 
 def list_tickets(con, search=None, status=None, picked_up=None, paid=None, customer_id=None, limit=None):
-    if status and status not in ("open", "closed"):
+    if status and status not in ("open", "closed", "waiting", "overdue"):
         status = None
     sql = (
-        "SELECT t.*, c.name AS customer_name FROM tickets t "
+        "SELECT t.*, c.name AS customer_name, CASE WHEN NOT t.closed THEN "
+        "CAST((strftime('%s','now')-strftime('%s',t.created_at))/86400 AS INTEGER) END AS days_open FROM tickets t "
         "LEFT JOIN customers c ON c.id = t.customer_id WHERE 1=1"
     )
     params = []
@@ -288,15 +305,20 @@ def list_tickets(con, search=None, status=None, picked_up=None, paid=None, custo
                 sql += "t.id=? OR "
                 params.append(int(number))
             sql += (
-                "ifold(c.name) LIKE ? ESCAPE '\\' OR ifold(t.device_type) LIKE ? ESCAPE '\\' "
+                "ifold(c.company) LIKE ? ESCAPE '\\' OR ifold(c.name) LIKE ? ESCAPE '\\' OR ifold(t.device_type) LIKE ? ESCAPE '\\' "
                 "OR ifold(t.brand) LIKE ? ESCAPE '\\' OR ifold(t.model) LIKE ? ESCAPE '\\' "
                 "OR ifold(t.serial) LIKE ? ESCAPE '\\' OR ifold(t.reported_issue) LIKE ? ESCAPE '\\' "
-                "OR ifold(t.repair_report) LIKE ? ESCAPE '\\')"
+                "OR ifold(t.diagnosis_report) LIKE ? ESCAPE '\\' OR ifold(t.repair_report) LIKE ? ESCAPE '\\' "
+                "OR ifold(t.import_history) LIKE ? ESCAPE '\\')"
             )
-            params += [db.like_pattern(search)] * 7
+            params += [db.like_pattern(search)] * 10
     if status:
         sql += " AND t.closed=?"
         params.append(1 if status == "closed" else 0)
+    if status == "waiting":
+        sql += " AND t.waiting_parts=1"
+    if status == "overdue":
+        sql += " AND days_open>=7"
     if picked_up is not None:
         sql += " AND t.picked_up=?"
         params.append(picked_up)

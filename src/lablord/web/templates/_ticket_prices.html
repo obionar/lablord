@@ -7,7 +7,7 @@
 <input type="hidden" name="prices_snapshot" value="{{ snapshots.prices }}">
 <div class="repair-control-stack">
 <div class="ms-field"><label class="ms-label" for="repair-state">Repair status</label><select id="repair-state" name="state">
-{% for value, label in [('open', 'Open'), ('repaired', 'Closed · repaired'), ('not-repaired', 'Closed · not repaired')] %}
+{% for value, label in [('open', 'Open'), ('waiting', 'Waiting for parts'), ('repaired', 'Closed · repaired'), ('not-repaired', 'Closed · not repaired')] %}
 <option value="{{ value }}" {% if state.state == value %}selected{% endif %}>{{ label }}</option>
 {% endfor %}</select></div>
 <div class="ms-field"><label class="ms-label" for="repair-payment">Payment</label><select id="repair-payment" name="payment">
@@ -19,18 +19,22 @@
 </div>
 <button id="save-repair-status" class="ms-button ms-button--primary" type="submit" name="action" value="status">Save status</button>
 {% if ticket.picked_up %}<p class="ms-help">Changing pickup to “Not picked up” records a return and reopens the repair.</p>{% endif %}
+{% for label, stamp in [('Paid', ticket.paid_at), ('Picked up', ticket.picked_up_at)] if stamp %}
+<p class="ms-help">{{ label }}: <time datetime="{{ stamp|replace(' ', 'T') }}Z" title="{{ stamp }} UTC" data-local-time>{{ stamp }} UTC</time></p>
+{% endfor %}
 {{ feedback("actions") }}
 </div>
 <div class="ms-stack repair-column-secondary" role="group" aria-label="Costs"
-     {% if not locked %}data-save='{{ dict(parts=ticket.parts_cents|cents, repair=ticket.repair_cents|cents)|tojson }}'{% endif %}>
+     {% if not locked %}data-save='{{ dict(parts=ticket.parts_cents|cents, repair=ticket.repair_cents|cents, diagnosis=ticket.diagnosis_cents|cents)|tojson }}'{% endif %}>
 <div class="repair-control-stack">
+<div class="ms-field"><label class="ms-label" for="diagnosis">Diagnosis charge</label><input id="diagnosis" name="diagnosis" inputmode="decimal" size="8" value="{{ diagnosis }}" {% if locked %}readonly{% endif %}></div>
 <div class="ms-field"><label class="ms-label" for="parts">Parts charge</label><input id="parts" name="parts" inputmode="decimal" size="8" value="{{ parts }}" {% if locked %}readonly{% endif %}></div>
 <div class="ms-field"><label class="ms-label" for="repair">Labour charge</label><input id="repair" name="repair" inputmode="decimal" size="8" value="{{ repair }}" {% if locked %}readonly{% endif %}></div>
 <div class="ms-field"><label class="ms-label" for="saved-total">Saved total</label><output id="saved-total">{{ total|cents }}</output></div>
 </div>
 {% if not locked %}<button id="save-prices" class="ms-button ms-button--primary" type="submit" name="action" value="prices">Save prices</button>{% endif %}
 {% if locked %}<p class="ms-help">Prices are locked while closed and paid. Reopen to edit.</p>{% endif %}
-{% if not locked %}<p id="price-preview" class="ms-help" hidden>Preview total: <output id="total" for="parts repair"></output></p>{% endif %}
+{% if not locked %}<p id="price-preview" class="ms-help" hidden>Preview total: <output id="total" for="diagnosis parts repair"></output></p>{% endif %}
 {{ feedback("prices") }}
 </div>
 </div>

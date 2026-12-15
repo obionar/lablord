@@ -35,7 +35,7 @@ def _file(source, relative):
 
 def _copy_originals(con, source, dest):
     con.row_factory = sqlite3.Row
-    if con.execute("PRAGMA user_version").fetchone()[0] != db.SCHEMA_VERSION:
+    if con.execute("PRAGMA user_version").fetchone()[0] not in (5, db.SCHEMA_VERSION):
         raise ValueError("unsupported backup schema")
     if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         raise ValueError("backup database integrity check failed")

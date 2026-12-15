@@ -454,6 +454,7 @@ label :is(input, select) { font-size: 1rem; font-weight: 400; }
 .repair-part-inputs input { max-width: 7rem; }
 :is(.repair-work, .repair-intake) :is(input, select) { max-width: 100%; }
 :is(.repair-work, .repair-intake) textarea { overflow-wrap: anywhere; }
+.repair-import-history { white-space: pre-wrap; overflow-wrap: anywhere; }
 .repair-print { display: none; }
 .ticket-status-column { width: 1%; white-space: nowrap; }
 .repair-device { font-weight: 500; }
@@ -553,8 +554,8 @@ label :is(input, select) { font-size: 1rem; font-weight: 400; }
   .photo-pair .ms-button { padding-inline: .25rem; }
 }
 @media print {
-  .repair-ticket .repair-screen, body:has(.repair-print) #notice, #ticket-update,
-  #session-warning, #photos, #photo-view { display: none; }
+  .repair-ticket .repair-screen, #ticket-update, #session-warning, #photos, #photo-view { display: none; }
+  body:has(.repair-print) #notice { display: none; }
   .repair-print { display: block; color: black; background: white; }
   .repair-print dt { margin-top: .75em; font-weight: 700; }
   .repair-print dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

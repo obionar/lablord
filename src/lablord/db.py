@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import tempfile
 import unicodedata
@@ -7,7 +8,7 @@ from functools import wraps
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 FILENAME = "lablord.db"
 
 _TICKET_TABLE = """
@@ -94,7 +95,7 @@ SCHEMA = f"""
 PRAGMA user_version=4;
 """
 
-MIGRATE_4_TO_5 = f"""
+MIGRATE_4_TO_5 = """
 CREATE TABLE IF NOT EXISTS ticket_photos (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   ticket_id   INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
@@ -107,7 +108,22 @@ CREATE TABLE IF NOT EXISTS ticket_photos (
   sha256      TEXT NOT NULL,
   UNIQUE (ticket_id, stage, sha256)
 );
-PRAGMA user_version={SCHEMA_VERSION};
+PRAGMA user_version=5;
+"""
+
+MIGRATE_5_TO_6 = """
+ALTER TABLE customers ADD COLUMN company TEXT;
+ALTER TABLE tickets ADD COLUMN diagnosis_report TEXT;
+ALTER TABLE tickets ADD COLUMN import_history TEXT;
+ALTER TABLE tickets ADD COLUMN report_needs_review INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tickets ADD COLUMN diagnosis_cents INTEGER NOT NULL DEFAULT 0 CHECK(diagnosis_cents >= 0);
+ALTER TABLE tickets ADD COLUMN waiting_parts INTEGER NOT NULL DEFAULT 0 CHECK(waiting_parts IN (0,1));
+ALTER TABLE tickets ADD COLUMN paid_at TEXT;
+ALTER TABLE tickets ADD COLUMN picked_up_at TEXT;
+UPDATE tickets SET import_history=repair_report, repair_report=NULL,
+    waiting_parts=(closed=0 AND repair_report GLOB 'RepairFlow repairs #[0-9]* — waiting_parts /*')
+WHERE repair_report GLOB '*RepairFlow repairs #[0-9]*' OR repair_report GLOB '*RepairFlow tickets #[0-9]*';
+PRAGMA user_version=6;
 """
 
 MIGRATE_1_TO_2 = f"""
@@ -128,6 +144,50 @@ MIGRATE_2_TO_3 = f"""
 {_INVENTORY_TABLES}
 PRAGMA user_version=3;
 """
+
+
+def split_company(notes):
+    lines = (notes or "").splitlines()
+    matches = [line for line in lines if line.lower().startswith("company: ")]
+    if len(matches) != 1 or not matches[0][9:].strip():
+        return None, notes
+    lines.remove(matches[0])
+    return matches[0][9:].strip(), "\n".join(lines)
+
+
+def _split_repairflow(con):
+    customers = con.execute("SELECT id, notes FROM customers WHERE notes LIKE '%RepairFlow % customer #%'")
+    for cid, notes in customers.fetchall():
+        if re.search(r"RepairFlow (repairs|tickets) customer #\d+$", notes):
+            company, remaining = split_company(notes)
+            if company:
+                con.execute("UPDATE customers SET company=?, notes=? WHERE id=?", (company, remaining, cid))
+
+    # The v5 converter emitted labelled, unescaped multiline text. Keep the
+    # original intact and never publish inferred text before operator review.
+    fields = ("intake_notes", "diagnosis_report", "final_report", "close_note", "reopen_note",
+              "waiver_reason", "promised_at", "repaired_at", "delivered_at", "closed_at", "waived_at",
+              "diagnosis_cents", "labour_cents", "parts_price_cents", "parts_cost_cents", "amount_paid_cents")
+    labels = re.compile(r"^(" + "|".join(fields) + r"): ", re.MULTILINE)
+    rows = con.execute("SELECT id, import_history, repair_cents, parts_cents FROM tickets "
+                       "WHERE import_history GLOB 'RepairFlow repairs #[0-9]*'").fetchall()
+    for tid, history, service, parts in rows:
+        chunks = labels.split(history)
+        keys = chunks[1::2]
+        if keys != sorted(set(keys), key=fields.index) or keys[-5:] != list(fields[-5:]):
+            continue  # Ambiguous labels: only the private original is available.
+        values = {key: value.rstrip("\r\n") for key, value in zip(keys, chunks[2::2])}
+        final = values.get("final_report") or None
+        diagnosis = values.get("diagnosis_report") or None
+        fee = 0
+        amounts = [values[k] for k in fields[-5:-2]]
+        if all(re.fullmatch(r"[0-9]{1,19}", value) for value in amounts):
+            diagnostic, labour, quoted_parts = map(int, amounts)
+            if diagnostic + labour == service and quoted_parts == parts:
+                fee = diagnostic  # Never increase a waived or subsequently edited bill.
+        con.execute("UPDATE tickets SET diagnosis_report=?, repair_report=?, report_needs_review=?, "
+                    "diagnosis_cents=?, repair_cents=? WHERE id=?",
+                    (diagnosis, final, int(bool(final)), fee, service - fee, tid))
 
 
 def fold(s):
@@ -233,12 +293,15 @@ def connect(data_dir, *, create=True):
                 _run_script(con, MIGRATE_2_TO_3)
             elif version == 2:
                 _run_script(con, MIGRATE_2_TO_3)
-            elif version not in (3, 4, SCHEMA_VERSION):
+            elif version not in (3, 4, 5, SCHEMA_VERSION):
                 raise RuntimeError(f"unsupported schema version {version}")
             if version in (1, 2, 3):
                 _migrate_ids(con)
             if version < 5:
                 _run_script(con, MIGRATE_4_TO_5)
+            if version < 6:
+                _run_script(con, MIGRATE_5_TO_6)
+                _split_repairflow(con)
                 if con.execute("PRAGMA foreign_key_check").fetchone():
                     raise RuntimeError("foreign key check failed after migration")
             con.commit()

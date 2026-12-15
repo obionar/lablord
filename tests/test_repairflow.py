@@ -4,7 +4,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from lablord import db
+from lablord import core, db
 
 
 class Migration(unittest.TestCase):
@@ -16,7 +16,7 @@ class Migration(unittest.TestCase):
         with closing(sqlite3.connect(self.src)) as con:
             con.executescript("""
                 CREATE TABLE customers AS SELECT 7 id,'Alex' name,'12' phone,'a@example.org' email,
-                    'Town' address,NULL notes,'2025-01-02T03:04:05Z' created_at;
+                    'Town' address,'company: AmpCo' notes,'2025-01-02T03:04:05Z' created_at;
                 CREATE TABLE tickets AS SELECT 8 id,7 customer_id,'Amp' device_type,'A' brand,'B' model,
                     'S' serial,'Noise' reported_issue,'repaired' stage,1 closed,0 picked_up,
                     '2025-01-03T03:04:05Z' created_at,'2025-01-04T03:04:05Z' updated_at,'old' legacy_id;
@@ -33,7 +33,10 @@ class Migration(unittest.TestCase):
             row = con.execute("SELECT t.*,c.mail FROM tickets t JOIN customers c ON c.id=t.customer_id").fetchone()
             self.assertEqual((row["mail"], row["created_at"], row["repaired"], row["paid"]),
                              ("a@example.org", "2025-01-03 03:04:05", 1, 0))
-            self.assertIn("Fixed", row["repair_report"])
+            self.assertIn("Fixed", row["import_history"])
+            self.assertFalse(row["repair_report"])
+            for query in ("repairflow tickets #8", "work #1"):
+                self.assertEqual([t["id"] for t in core.list_tickets(con, search=query)], [row["id"]])
         with self.assertRaises(FileExistsError):
             convert([self.src], self.out)
 
@@ -48,7 +51,7 @@ class Migration(unittest.TestCase):
                 CREATE TABLE repairs AS SELECT *,1 shop_id,1 device_id,'completed_repaired' repair_status,
                     'shipped' delivery_status,'paid' payment_status,'2025-01-04' closed_at,
                     20 diagnosis_cents,30 labour_cents,50 parts_price_cents,100 amount_paid_cents,
-                    NULL intake_notes,NULL diagnosis_report,'Done' final_report,NULL close_note,
+                    NULL intake_notes,'Internal' diagnosis_report,'Done' final_report,NULL close_note,
                     NULL reopen_note,NULL waiver_reason,NULL promised_at,NULL delivered_at,
                     NULL repaired_at,NULL waived_at,0 parts_cost_cents FROM old.tickets;
                 CREATE TABLE payments AS SELECT 8 repair_id,100 amount_cents,'cash' method,NULL note,
@@ -89,7 +92,29 @@ class Migration(unittest.TestCase):
         with closing(db.connect(self.out, create=False)) as con:
             self.assertEqual(con.execute("SELECT count(DISTINCT customer_id) FROM tickets").fetchone()[0], 2)
             row = con.execute("SELECT parts_cents,repair_cents,paid,picked_up FROM tickets WHERE serial='XYZ'").fetchone()
-            self.assertEqual(tuple(row), (50, 50, 1, 1))
+            self.assertEqual(tuple(row), (50, 30, 1, 1))
+            info = con.execute("SELECT * FROM tickets WHERE serial='XYZ'").fetchone()
+            self.assertEqual(info["diagnosis_cents"], 20)
+            self.assertEqual(info["repair_report"], "Done")
+            self.assertEqual(info["diagnosis_report"], "Internal")
+            self.assertEqual(info["paid_at"], "2025-01-04 00:00:00")
+            self.assertIsNone(info["picked_up_at"])
+            self.assertEqual(con.execute("SELECT count(*) FROM customers WHERE company='AmpCo'").fetchone()[0], 2)
+
+    def test_latest_payment_is_compared_in_utc(self):
+        from lablord.repairflow import convert
+        second = self.make_repairs()
+        with closing(sqlite3.connect(second)) as con:
+            con.executescript("""
+                UPDATE payments SET amount_cents=60, paid_at='2025-01-04T09:00:00-01:00';
+                INSERT INTO payments VALUES (8,40,'cash',NULL,'2025-01-04T10:00:00+03:00',2);
+            """)
+        convert([second], self.out)
+        with closing(db.connect(self.out, create=False)) as con:
+            row = con.execute("SELECT paid_at, import_history FROM tickets").fetchone()
+            self.assertEqual(row["paid_at"], "2025-01-04 10:00:00")
+            self.assertIn("2025-01-04T09:00:00-01:00", row["import_history"])
+
     def test_preview_and_rejection(self):
         from lablord.repairflow import main
         before = self.src.read_bytes()

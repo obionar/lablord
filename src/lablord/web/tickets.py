@@ -7,14 +7,15 @@ from .. import core, db, inventory, money, photos
 from .common import NotFound, Result, _capped, _edit_snapshot, _int_or_none, _notice, _redirect, _snapshot
 from .inventory import PAGE_LIMIT
 
-DETAIL_FIELDS = tuple(k for k in core.TICKET_FIELDS if k != "repair_report")
-TICKET_SECTIONS = {"details": DETAIL_FIELDS, "report": ("repair_report",),
-                   "prices": ("parts_cents", "repair_cents")}
+REPORT_FIELDS = ("repair_report", "diagnosis_report")
+DETAIL_FIELDS = tuple(k for k in core.TICKET_FIELDS if k not in REPORT_FIELDS)
+TICKET_SECTIONS = {"details": DETAIL_FIELDS, "report": REPORT_FIELDS,
+                   "prices": ("parts_cents", "repair_cents", "diagnosis_cents")}
 
 
 def _ticket(con, tid):
     row = con.execute(
-        "SELECT t.*, c.name AS customer_name FROM tickets t "
+        "SELECT t.*, c.name AS customer_name, c.company AS customer_company FROM tickets t "
         "LEFT JOIN customers c ON c.id=t.customer_id WHERE t.id=?", (tid,)
     ).fetchone()
     if row is None:
@@ -29,7 +30,7 @@ def tickets_from_query(con, render, q, partial=False):
 
 
 def page_tickets(con, render, q="", status="", picked="", paid="", customer=None, notice=None, *, partial=False):
-    status = status if status in ("open", "closed") else ""
+    status = status if status in ("open", "closed", "waiting", "overdue") else ""
     picked = picked if picked in ("yes", "no") else ""
     paid = paid if paid in ("yes", "no") else ""
     pu = {"yes": 1, "no": 0}.get(picked)
@@ -68,7 +69,8 @@ def _queue_url(value):
 
 def _saved_repair_state(ticket):
     return {
-        "state": ("repaired" if ticket["repaired"] else "not-repaired") if ticket["closed"] else "open",
+        "state": ("repaired" if ticket["repaired"] else "not-repaired") if ticket["closed"] else (
+            "waiting" if ticket["waiting_parts"] else "open"),
         "payment": str(ticket["paid"]),
         "pickup": str(ticket["picked_up"]),
     }
@@ -79,7 +81,10 @@ def _repair_state_snapshot(state):
 
 
 def _section_snapshot(ticket, section):
-    return _edit_snapshot(section, ticket, TICKET_SECTIONS[section])
+    fields = TICKET_SECTIONS[section]
+    if section == "report":
+        fields += ("report_needs_review",)
+    return _edit_snapshot(section, ticket, fields)
 
 
 def _parts_version(parts):
@@ -87,7 +92,7 @@ def _parts_version(parts):
 
 
 def _customer_version(t):
-    return _snapshot([t["customer_id"], t["customer_name"]] if t["customer_id"] else None)
+    return _snapshot([t["customer_id"], t["customer_name"], t["customer_company"]] if t["customer_id"] else None)
 
 
 def ticket_version(con, tid):
@@ -116,7 +121,7 @@ def _part_choices(con, form):
 def _ticket_kw(con, t, form, notice, *, fragment=None):
     include_parts = fragment in (None, "parts")
     data = {k: form.get(k, t[k]) for k in core.TICKET_FIELDS}
-    customer = dict(id=t["customer_id"], name=t["customer_name"]) if t["customer_id"] else None
+    customer = dict(id=t["customer_id"], name=t["customer_name"], company=t["customer_company"]) if t["customer_id"] else None
     locked = core.prices_locked(t)
     saved_state = _saved_repair_state(t)
     state = {key: form.get(key, value) for key, value in saved_state.items()}
@@ -126,11 +131,13 @@ def _ticket_kw(con, t, form, notice, *, fragment=None):
                 photo_rows=photo_rows, photo_snapshot=core.photo_scope(photo_rows)[1],
                 customer_version=_customer_version(t),
                 delete_store=db.store_generation(con) if fragment is None else None,
-                locked=locked, total=t["parts_cents"] + t["repair_cents"],
+                locked=locked, total=core.total_cents(t),
+                diagnosis=form.get("diagnosis", money.format_cents(t["diagnosis_cents"])),
                 parts=form.get("parts", money.format_cents(t["parts_cents"])),
                 repair=form.get("repair", money.format_cents(t["repair_cents"])),
                 back=_queue_url(form.get("back")), selected_part=form.get("part_id", ""),
                  part_qty=form.get("qty", "1"), state=state, saved_state=saved_state,
+                 saved_report={k: t[k] or "" for k in REPORT_FIELDS if data[k] != t[k]},
                  saved_details={k: t[k] or "" for k in DETAIL_FIELDS if data[k] != t[k]},
                 state_snapshot=form.get("state_snapshot", _repair_state_snapshot(saved_state)),
                 snapshots={section: form.get(f"{section}_snapshot", _section_snapshot(t, section))
@@ -142,7 +149,7 @@ def _ticket_kw(con, t, form, notice, *, fragment=None):
 def save_ticket(con, render, tid, form, htmx):
     action = form.get("action", "details")
     for section, fields in TICKET_SECTIONS.items():
-        input_names = ("parts", "repair") if section == "prices" else fields
+        input_names = ("parts", "repair", "diagnosis") if section == "prices" else fields
         if action == section or any(name in form for name in input_names):
             form.setdefault(f"{section}_snapshot", "")
     if action in TICKET_SECTIONS:
@@ -179,7 +186,7 @@ def _ticket_result(con, render, tid, form, htmx, section, notice=None):
             body = render("_ticket_form.html", **kw) + render("_ticket_footer.html", refresh=True, **kw)
         return Result(200, body + render("_notice_oob.html", notice=notice, notice_section=section), headers)
     drafts = any((kw["data"][key] or "") != (t[key] or "") for key in core.TICKET_FIELDS)
-    drafts |= any(kw[key] != money.format_cents(t[f"{key}_cents"]) for key in ("parts", "repair"))
+    drafts |= any(kw[key] != money.format_cents(t[f"{key}_cents"]) for key in ("parts", "repair", "diagnosis"))
     drafts |= bool(kw["selected_part"] or kw["part_qty"] != "1")
     drafts |= kw["state"] != _saved_repair_state(t)
     if drafts or not notice or notice["kind"] == "error":
@@ -194,15 +201,16 @@ def act_ticket_create(con, render, form, htmx):
     cid = _int_or_none(form.get("customer"))
     fields = {k: form.get(k) for k in core.TICKET_FIELDS}
     new_name = (form.get("new_customer_name") or "").strip()
+    company = (form.get("new_customer_company") or "").strip()
     new_phone = (form.get("new_customer_phone") or "").strip()
     try:
         with db.transaction(con):
             if new_name and cid:
                 raise core.RuleError("Choose an existing customer or enter a new one, not both.")
-            if new_phone and not new_name:
+            if (company or new_phone) and not new_name:
                 raise core.RuleError("Enter the new customer’s name.")
             if new_name:
-                cid = core.add_customer(con, new_name, phone=new_phone or None)
+                cid = core.add_customer(con, new_name, phone=new_phone or None, company=company or None)
             if not cid:
                 raise core.RuleError("Choose a customer or enter a new one.")
             tid = core.create_ticket(con, cid, **fields)
@@ -232,7 +240,7 @@ def act_ticket_save(con, render, tid, form, htmx):
     try:
         with db.transaction(con):
             _check_section(_ticket(con, tid), form, target)
-            core.edit_ticket(con, tid, **fields)
+            core.edit_ticket(con, tid, approve_report=form.get("approve_report") == "1", **fields)
     except core.RuleError as error:
         notice = _notice("error", str(error))
     else:
@@ -269,23 +277,24 @@ def _save_status(con, tid, form):
         notice = _notice("error", "Status changed since this form was opened. Review the current values before saving.")
         return refreshed, notice
     state, payment, pickup = (form.get(key, current[key]) for key in current)
-    if state not in ("open", "repaired", "not-repaired") or payment not in ("0", "1") or pickup not in ("0", "1"):
+    if state not in ("open", "waiting", "repaired", "not-repaired") or payment not in ("0", "1") or pickup not in ("0", "1"):
         raise core.RuleError("Choose a valid repair status, payment and pickup.")
-    is_return = ticket["picked_up"] and pickup == "0" and (ticket["closed"] or state != "open")
-    if state != "open" and payment == "1" and not is_return and not core.prices_locked(ticket):
+    opening = state in ("open", "waiting")
+    is_return = ticket["picked_up"] and pickup == "0" and (ticket["closed"] or not opening)
+    if not opening and payment == "1" and not is_return and not core.prices_locked(ticket):
         try:
-            changed = _prices(ticket, form) != (ticket["parts_cents"], ticket["repair_cents"])
+            changed = _prices(ticket, form) != tuple(ticket[k] for k in TICKET_SECTIONS["prices"])
         except ValueError:
             changed = True
         if changed:
             raise core.RuleError("Save your price changes before locking this repair.")
-    if state == "open":
+    if opening:
         if payment != current["payment"] or (pickup != current["pickup"] and not is_return):
             raise core.RuleError("Payment and pickup can only change while closing or while closed.")
         if is_return:
             core.set_toggle(con, tid, "picked_up", 0)
-        elif ticket["closed"]:
-            core.set_status(con, tid, "open")
+        if state != current["state"] or is_return:
+            core.set_status(con, tid, state)
     else:
         if not ticket["closed"]:
             core.set_status(con, tid, "closed")
@@ -299,7 +308,7 @@ def _save_status(con, tid, form):
 
 def _prices(ticket, form):
     # An absent field keeps its price; a blank one is an error.
-    return tuple(money.parse_cents(form[k]) if k in form else ticket[f"{k}_cents"] for k in ("parts", "repair"))
+    return tuple(money.parse_cents(form[k]) if k in form else ticket[f"{k}_cents"] for k in ("parts", "repair", "diagnosis"))
 
 
 def act_ticket_prices(con, render, tid, form, htmx):
@@ -310,7 +319,7 @@ def act_ticket_prices(con, render, tid, form, htmx):
             core.update_prices(con, tid, *_prices(t, form))
     except (ValueError, core.RuleError) as e:
         return _ticket_result(con, render, tid, form, htmx, "prices", _notice("error", str(e)))
-    form = {k: v for k, v in form.items() if k not in ("parts", "repair", "prices_snapshot")}
+    form = {k: v for k, v in form.items() if k not in ("parts", "repair", "diagnosis", "prices_snapshot")}
     if form.get("state_snapshot") == _repair_state_snapshot(_saved_repair_state(t)):
         form.pop("state_snapshot")
         if form.get("payment") == str(t["paid"]):

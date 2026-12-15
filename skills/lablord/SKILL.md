@@ -22,6 +22,8 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 - If a create or other non-idempotent write has an uncertain outcome (timeout or lost response), look for the result first. Do not retry blindly; ask if multiple records match or the outcome cannot be established.
 - Set only the requested status or flag. Closing, repairing, paying, and picking up are separate facts. Before setting a closed-only flag, verify state; do not close a ticket just to set a flag unless closing is authorized too. Read back changed fields after writes.
 - If a verified CLI change is not visible in an open ticket tab, distinguish saved data from the rendered page. A deployed update banner can notify the operator, but the tab does not reload itself or lock editing. Keep that behavior when maintaining the UI: offer a reload, preserve drafts, and leave existing save checks in place. Tell the operator to save or copy unsaved edits before reloading. If a freshly loaded ticket still disagrees with the CLI readback, verify both clients use the same `--data-dir` before changing anything else. After changing server code, distinguish a scratch verification from deployment; a running server must load the new code and existing tabs must be reopened or refreshed to get the new script.
+- Company is optional (`--company`). Use `--diagnosis-report` for internal findings, never `--report` unless the text is approved for customer printing. Import history stays private.
+- Waiting for parts (`tickets set ID --status waiting`) is an open substate. Use `tickets list --status overdue` for open repairs at least seven days from intake.
 - Bench queue: `tickets list --status open --json`; pickup queue: `tickets list --awaiting-pickup --json` (all closed and not picked up, including unrepaired returns). Check `repaired` before describing a device as fixed.
 - Chase delayed payments: `tickets list --picked-up --unpaid --json` (picked up but not paid).
 - Dashboard numbers and a check of the configured initialized shop: `stats --json` (pending repairs, pending payments, repair rate, out-of-stock parts). A normal check may enforce the database file mode but does not edit repair records. Inspect only the confirmed store.
@@ -47,7 +49,7 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 
 - Toggles (picked-up/paid/repaired) are only settable on a CLOSED ticket. Picked-up yes→no auto-reopens and resets repaired.
 - Prices AND ticket part lines lock while closed AND paid. Do not reopen a ticket to bypass the lock without explicit approval; reopening resets `repaired`, and changing the price clears `paid`. Read back those flags after a correction.
-- Prices are integer cents via `--parts`/`--repair` decimal strings (e.g. 12.34); negatives and more than two decimals are rejected.
+- Prices are integer cents via `--diagnosis`/`--parts`/`--repair` decimal strings (e.g. 12.34); negatives and more than two decimals are rejected.
 - A ticket requires a customer at creation. Deleting a customer keeps repairs and their potentially identifying photos by default; `--cascade` deletes them.
 - Deleting an OPEN ticket returns its parts to stock; deleting a CLOSED ticket keeps them consumed.
 - A part used in any ticket cannot be deleted (the error names the ticket count); remove it from tickets first.

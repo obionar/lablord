@@ -11,11 +11,12 @@
 <td>{{ t.customer_name or "(anonymized)" }}</td>
 {% if customer_history %}
 <td><span class="ms-badge status-{{ 'closed' if t.closed else 'open' }}">{{ "Closed" if t.closed else "Open" }}</span>{% if t.closed %} <span class="ms-badge{% if not t.paid %} status-due{% endif %}">{{ "Paid" if t.paid else "Unpaid" }}</span>{% endif %}{% if t.picked_up %} <span class="ms-badge">Picked up</span>{% endif %}</td>
-<td class="ms-numeric">{{ (t.parts_cents + t.repair_cents)|cents }}</td>
+<td class="ms-numeric">{{ (t.parts_cents + t.repair_cents + t.diagnosis_cents)|cents }}</td>
 {% else %}
 <td class="ticket-status-column">
 {% if not t.closed %}
-<span class="ms-badge status-open ticket-status">Open</span>
+<span class="ms-badge status-open ticket-status">{{ 'Waiting for parts' if t.waiting_parts else 'Open' }}</span>
+{% if t.days_open >= 7 %}<span class="repair-row-meta">Overdue · {{ t.days_open }}d</span>{% endif %}
 {% elif not t.picked_up %}
 <span class="ms-badge ticket-status">Awaiting pickup</span>
 {% elif not t.paid %}

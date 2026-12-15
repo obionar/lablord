@@ -4,7 +4,7 @@
 <thead><tr><th scope="col">ID</th><th scope="col">Name</th><th scope="col">Phone</th><th scope="col">Mail</th><th scope="col">Location</th></tr></thead>
 <tbody>{% for c in customers %}
 {% set local, at, domain = (c.mail or '').partition('@') %}
-<tr><td>{{ c.id }}</td><td><a class="ms-row-link" href="/customers/{{ c.id }}">{{ c.name }}</a></td>
+<tr><td>{{ c.id }}</td><td><a class="ms-row-link" href="/customers/{{ c.id }}">{{ c.name }}</a>{% if c.company %}<span class="repair-row-meta">{{ c.company }}</span>{% endif %}</td>
 <td class="customer-phone">{{ c.phone or "" }}</td>
 <td class="customer-mail">{{ local }}{{ at }}{% if at %}<wbr>{{ domain }}{% endif %}</td>
 <td>{{ c.location or "" }}</td></tr>

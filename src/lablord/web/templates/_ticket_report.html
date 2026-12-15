@@ -1,8 +1,15 @@
 {% from "_repair_feedback.html" import feedback with context %}
-<div id="repair-report" class="ms-stack" data-save='{{ dict(repair_report=ticket.repair_report or "")|tojson if data.repair_report != ticket.repair_report }}'>
+<div id="repair-report" class="ms-stack" data-save='{{ saved_report|tojson }}'>
 <input type="hidden" name="report_snapshot" value="{{ snapshots.report }}">
-<div class="ms-field"><label class="ms-label" for="repair_report">Repair report</label><textarea id="repair_report" name="repair_report" rows="4" class="ms-autofit">
+<div class="ms-field"><label class="ms-label" for="diagnosis_report">Diagnosis report · internal only</label><textarea id="diagnosis_report" name="diagnosis_report" rows="4" class="ms-autofit">
+{{ data.diagnosis_report or '' }}</textarea></div>
+<div class="ms-field"><label class="ms-label" for="repair_report">Final repair report · customer copy</label><textarea id="repair_report" name="repair_report" rows="4" class="ms-autofit">
 {{ data.repair_report or '' }}</textarea></div>
+{% if ticket.report_needs_review %}
+<div class="ms-field"><label class="ms-label" for="approve-report">Review imported text before printing</label>
+<select id="approve-report" name="approve_report"><option value="0" selected>Keep off customer copy</option><option value="1">Approve final report for print</option></select></div>
+{% endif %}
+{% if ticket.import_history %}<details class="repair-disclosure"><summary>Original RepairFlow history · private</summary><p class="repair-import-history">{{ ticket.import_history }}</p></details>{% endif %}
 <button id="save-repair-report" class="ms-button ms-button--primary" type="submit" name="action" value="report">Save report</button>
 {{ feedback("report") }}
 </div>
