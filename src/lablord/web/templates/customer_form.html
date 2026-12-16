@@ -7,6 +7,7 @@
 <div class="ms-panel__body"><div id="customer-form">{% include "_customer_form.html" %}</div></div>
 </section>
 {% if customer %}
+{% with kind="customers", rid=customer.id %}{% include "_history_button.html" %}{% endwith %}
 {% include "_customer_repairs.html" %}
 {% endif %}
 {% endblock %}

@@ -35,6 +35,9 @@
 {% if not locked %}<button id="save-prices" class="ms-button ms-button--primary" type="submit" name="action" value="prices">Save prices</button>{% endif %}
 {% if locked %}<p class="ms-help">Prices are locked while closed and paid. Reopen to edit.</p>{% endif %}
 {% if not locked %}<p id="price-preview" class="ms-help" hidden>Preview total: <output id="total" for="diagnosis parts repair"></output></p>{% endif %}
+{% if previous_prices %}
+<p class="ms-help" role="alert">Previous form (not saved): diagnosis {{ previous_prices.diagnosis }}, parts {{ previous_prices.parts }}, labour {{ previous_prices.repair }}. The locked charges above are current. Copy any draft, then reload before continuing.</p>
+{% endif %}
 {{ feedback("prices") }}
 </div>
 </div>

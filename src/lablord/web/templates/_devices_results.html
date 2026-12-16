@@ -1,0 +1,14 @@
+{% if partial %}<div id="devices-results">{% endif %}
+<div class="ms-subbar"><strong>{{ models|length }} device{{ '' if models|length == 1 else 's' }}</strong><span class="ms-subbar__meta">By type and brand</span></div>
+{% for row in models %}
+{% if loop.changed(row.device_type) %}<h2 class="device-group">{{ row.device_type or 'Type not recorded' }}</h2>{% endif %}
+<a href="/devices/{{ row.id }}" class="device-row">
+<span class="device-make">{{ row.brand or 'Brand not recorded' }}</span>
+<strong>{{ row.model or 'Model not recorded' }}</strong>
+<span class="device-count">{{ row.tickets }} repair{{ '' if row.tickets == 1 else 's' }}</span>
+<svg class="ms-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+</a>
+{% else %}
+<div class="ms-panel__body"><p class="ms-empty">No devices found. <a class="ms-underline" href="/devices/">Clear filters</a> or enter a new device on a <a class="ms-underline" href="/tickets/new">new repair</a>.</p></div>
+{% endfor %}
+{% if partial %}</div>{% endif %}

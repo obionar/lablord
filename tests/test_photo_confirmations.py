@@ -43,8 +43,9 @@ class PhotoConfirmations(unittest.TestCase):
         self.assertEqual(info["photo_count"], 1)
         self.con.execute("UPDATE ticket_photos SET caption='changed'")
         self.con.commit()
-        self.assertEqual(self.command(*args, "--expected-photos", info["photo_snapshot"])[0], 1)
         current = json.loads(self.command("tickets", "show", "1", "--json")[1])
+        args += ("--expected-revision", current["delete_revision"])
+        self.assertEqual(self.command(*args, "--expected-photos", info["photo_snapshot"])[0], 1)
         self.assertEqual(self.command(*args, "--expected-photos", current["photo_snapshot"])[0], 0)
         self.assertEqual(self.con.execute("SELECT count(*) FROM ticket_photos").fetchone()[0], 0)
 

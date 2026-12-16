@@ -5,7 +5,7 @@
 {% if not standalone %}<a class="ms-underline" id="photo-add" href="{{ root }}" target="_blank" rel="noopener">Add photos</a>{% endif %}
 </div>
 <form id="photo-upload" class="ms-panel__body ms-stack" method="post" action="{{ root }}" enctype="multipart/form-data" {% if not standalone %}hidden{% endif %}>
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 <p>Repair #{{ ticket.id }} · {{ ticket.customer_name or 'No linked customer' }} · {{ [ticket.brand, ticket.model, ticket.device_type, ticket.serial]|select|join(' ') or 'Device not specified' }}</p>
 <div class="ms-cluster">
 <label>Stage <select name="stage">{% for key, label in photos.STAGES.items() %}<option value="{{ key }}" {% if key == (stage or 'intake') %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>

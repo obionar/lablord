@@ -71,6 +71,16 @@ def _named_table(rows):
     )
 
 
+def _delete_retention(count, *, keep_repairs=False):
+    notice = "some history, existing backups and exports remain"
+    if not count:
+        return notice
+    if keep_repairs:
+        return f"repairs and {count} photo(s) retained; images and captions may identify the customer; {notice}"
+    return (f"{count} photo reference(s) removed; files remain on disk until photos-cleanup "
+            f"after backup verification; {notice}")
+
+
 def _confirm(label, args, action="Delete"):
     if getattr(args, "yes", False):
         return True
@@ -81,6 +91,21 @@ def _confirm(label, args, action="Delete"):
         return True
     print("cancelled")
     return False
+
+
+def _reviewed_revision(args, current, label):
+    expected = args.expected_revision
+    if args.cmd == "customers" and args.expected_cascade is not None:
+        # The existing customer snapshot now covers the entire delete scope.
+        if expected is not None and expected != args.expected_cascade:
+            raise ValueError("--expected-revision and --expected-cascade disagree; review the customer again.")
+        expected = args.expected_cascade
+    if args.yes and not expected:
+        raise ValueError(f"{label}: review {args.cmd} show {args.id} --json and pass "
+                         "--expected-revision with its delete_revision alongside --yes.")
+    if not args.yes and expected is not None and expected != current:
+        raise ValueError(f"{label} changed since confirmation. Review the current record before deleting.")
+    return current if expected is None else expected
 
 
 def _data_dir(value):
@@ -114,6 +139,8 @@ def _record_commands(sub, name, fields):
     for parser in (listing, show):
         parser.add_argument("--json", action="store_true")
     delete.add_argument("--yes", action="store_true")
+    if name in ("customers", "tickets", "parts"):
+        delete.add_argument("--expected-revision", help=f"delete_revision from {name} show ID --json (required with --yes)")
     flags = {"reported_issue": "issue", "repair_report": "report", "datasheet_url": "datasheet"}
     for field in fields:
         flag = "--" + flags.get(field, field.replace("_", "-"))
@@ -139,7 +166,7 @@ def _build_parser():
     listing.add_argument("--search")
     add.add_argument("--json", action="store_true")
     delete.add_argument("--cascade", action="store_true")
-    delete.add_argument("--expected-cascade", help="cascade_snapshot from customers show --json")
+    delete.add_argument("--expected-cascade", help="customer alias for --expected-revision (cascade_snapshot)")
 
     tick, listing, new, edit, delete = _record_commands(sub, "tickets", core.TICKET_FIELDS)
     listing.add_argument("--search")
@@ -185,6 +212,19 @@ def _build_parser():
     for name in ("categories", "locations"):
         _record_commands(sub, name, ("name", "notes"))
 
+    devices = sub.add_parser("devices", help="device catalogue and linked repairs").add_subparsers(dest="action", required=True)
+    p = devices.add_parser("list")
+    p.add_argument("--search", default="")
+    p.add_argument("--json", action="store_true")
+    p = devices.add_parser("show")
+    p.add_argument("id", type=int)
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("history", help="private changes for one record, newest first")
+    p.add_argument("kind", choices=("customers", "tickets", "parts"))
+    p.add_argument("id", type=int)
+    p.add_argument("--before", type=int, help="older events before this history ID")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("stats"); p.add_argument("--json", action="store_true")
     p = sub.add_parser("export", help="SQL or JSON, metadata only, not photo originals"); p.add_argument("--out")
     p = sub.add_parser("backup", help="snapshot database and all original photos")
@@ -222,8 +262,12 @@ def _build_parser():
 
 
 def _show_part(con, table, rid, json_output):
-    getter = inventory.get_component if table == "components" else inventory.get_category if table == "categories" else inventory.get_location
-    row = dict(getter(con, rid))
+    if table == "components" and json_output:
+        part, revision = inventory.component_delete_scope(con, rid)
+        row = dict(part, delete_revision=revision)
+    else:
+        getter = inventory.get_component if table == "components" else inventory.get_category if table == "categories" else inventory.get_location
+        row = dict(getter(con, rid))
     if json_output:
         print(json.dumps(row, ensure_ascii=False, indent=2))
     else:
@@ -240,11 +284,14 @@ def _dispatch(con, args):
             cid = core.add_customer(con, **_fields(args, core.CUSTOMER_FIELDS))
             _emit(args, {"id": cid}, lambda: f"customer {cid}")
         elif action == "show":
-            c = dict(core.get_customer(con, args.id))
-            tickets = _ticket_rows(core.list_tickets(con, customer_id=args.id))
+            with db.transaction(con, immediate=False):
+                c = dict(core.get_customer(con, args.id))
+                tickets = _ticket_rows(core.list_tickets(con, customer_id=args.id))
+                if args.json:
+                    _, snapshot, count = core.customer_delete_scope(con, args.id)
             if args.json:
-                _, snapshot, count = core.customer_delete_scope(con, args.id, tickets)
-                print(json.dumps({"customer": c, "tickets": tickets, "cascade_snapshot": snapshot, "photo_count": count}))
+                print(json.dumps({"customer": c, "tickets": tickets, "cascade_snapshot": snapshot,
+                                  "delete_revision": snapshot, "photo_count": count}))
             else:
                 print("\n".join(f"{k}: {v}" for k, v in c.items()))
                 print("\nrepairs:")
@@ -253,17 +300,13 @@ def _dispatch(con, args):
             core.edit_customer(con, args.id, **_fields(args, core.CUSTOMER_FIELDS))
             print(f"customer {args.id} updated")
         elif action == "delete":
-            customer = core.get_customer(con, args.id)
+            with db.transaction(con, immediate=False):
+                customer = core.get_customer(con, args.id)
+                count, snapshot, photos = core.customer_delete_scope(con, args.id)
             label = f"customer {args.id} ({customer['name']})"
-            count, snapshot, photos = core.customer_delete_scope(con, args.id)
-            if args.cascade:
-                label += f" and their {count} repair(s)"
-            if photos:
-                label += f"; {photos} photo(s) " + ("removed" if args.cascade else "retained, may identify customer")
-                if args.yes and not args.expected_cascade:
-                    raise ValueError(f"{label}: review photos and pass --expected-cascade from customers show --json")
-            if args.expected_cascade is not None:
-                snapshot = args.expected_cascade
+            label += f" and their {count} repair(s)" if args.cascade else f"; unlink {count} repair(s)"
+            label += "; " + _delete_retention(photos, keep_repairs=not args.cascade)
+            snapshot = _reviewed_revision(args, snapshot, label)
             if not _confirm(label, args):
                 return 0
             core.delete_customer(con, args.id, cascade=args.cascade, expected_cascade=snapshot)
@@ -299,8 +342,11 @@ def _dispatch(con, args):
             tid = core.create_ticket(con, args.customer, **_fields(args, core.TICKET_FIELDS))
             _emit(args, {"id": tid}, lambda: f"ticket {tid}")
         elif action == "show":
-            t = dict(core.get_ticket(con, args.id))
-            t["photo_count"], t["photo_snapshot"] = core.ticket_photo_scope(con, args.id)
+            with db.transaction(con, immediate=False):
+                t = dict(core.get_ticket(con, args.id))
+                t["photo_count"], t["photo_snapshot"] = core.ticket_photo_scope(con, args.id)
+                if args.json:
+                    t["delete_revision"] = core.ticket_delete_revision(con, args.id)
             t["status"] = "closed" if t["closed"] else "open"
             t["total_cents"] = core.total_cents(t)
             if args.json:
@@ -329,15 +375,21 @@ def _dispatch(con, args):
                 core.set_toggle(con, args.id, field, int(raw == "yes"))
             print(f"ticket {args.id} updated")
         elif action == "delete":
-            ticket = core.get_ticket(con, args.id)
+            with db.transaction(con, immediate=False):
+                ticket = core.get_ticket(con, args.id)
+                count, snapshot = core.ticket_photo_scope(con, args.id)
+                revision = core.ticket_delete_revision(con, args.id)
             device = " ".join(filter(None, (ticket["brand"], ticket["model"]))) or "unnamed device"
             stock = "parts used stay consumed" if ticket["closed"] else "parts used return to stock"
-            count, snapshot = core.ticket_photo_scope(con, args.id)
+            retention = _delete_retention(count)
             if args.yes and count and not args.expected_photos:
-                raise ValueError(f"Review {count} photo(s) first; pass --expected-photos from tickets show --json")
-            if not _confirm(f"ticket {args.id} ({device}; {stock}; {count} photo(s) removed)", args):
+                raise ValueError(f"Review {count} photo(s) first; {retention}. "
+                                 f"Pass --expected-photos and --expected-revision from tickets show {args.id} --json")
+            label = f"ticket {args.id} ({device}; {stock}; {retention})"
+            revision = _reviewed_revision(args, revision, label)
+            if not _confirm(label, args):
                 return 0
-            core.delete_ticket(con, args.id, expected_closed=ticket["closed"],
+            core.delete_ticket(con, args.id, expected_closed=ticket["closed"], expected_revision=revision,
                                expected_photos=args.expected_photos if args.expected_photos is not None else snapshot)
             print(f"ticket {args.id} deleted")
     elif cmd == "parts":
@@ -361,10 +413,12 @@ def _dispatch(con, args):
             new = inventory.adjust_quantity(con, args.id, args.delta)
             print(f"part {args.id}: {new - args.delta} -> {new}")
         elif action == "delete":
-            part = inventory.get_component(con, args.id)
-            if not _confirm(f"part {args.id} ({part['name']})", args):
+            part, revision = inventory.component_delete_scope(con, args.id)
+            label = f"part {args.id} ({part['name']}; {part['quantity']} in stock)"
+            revision = _reviewed_revision(args, revision, label)
+            if not _confirm(label, args):
                 return 0
-            inventory.delete_component(con, args.id)
+            inventory.delete_component(con, args.id, expected_revision=revision)
             print(f"part {args.id} deleted")
     elif cmd in ("categories", "locations"):
         is_cat = cmd == "categories"
@@ -397,6 +451,29 @@ def _dispatch(con, args):
                 return 0
             del_fn(con, args.id, expected=snapshot)
             print(f"{label.lower()} {args.id} deleted")
+    elif cmd == "devices":
+        from . import devices
+
+        def label(row):
+            path = " / ".join(row[k] or "—" for k in devices.FIELDS)
+            return f"#{row['id']}  {path}  ({row['tickets']} repairs)"
+
+        if args.action == "list":
+            rows = devices.catalogue(con, args.search)
+            _emit(args, rows, lambda: "\n".join(map(label, rows)) or "(none)")
+        else:
+            with db.transaction(con, immediate=False):
+                model = devices.get_model(con, args.id)
+                if not model:
+                    raise core.RuleError("No such device")
+                tickets = _ticket_rows(core.list_tickets(con, model_id=args.id))
+            _emit(args, dict(device=model, tickets=tickets),
+                  lambda: "\n".join([label(model), *map(_ticket_line, tickets)]))
+    elif cmd == "history":
+        from . import history
+        with db.transaction(con, immediate=False):
+            data = history.timeline(con, args.kind, args.id, before=args.before)
+        _emit(args, data, lambda: "\n".join(history.text(data)))
     elif cmd == "stats":
         s = core.stats(con)
         if args.json:
@@ -413,7 +490,7 @@ def _dispatch(con, args):
         print(f"Backup created: {args.destination}")
     elif cmd == "photos-cleanup":
         from . import photos
-        if _confirm("unreferenced photo files", args):
+        if _confirm("unreferenced photo files from disk after verifying backups (backups are not changed)", args):
             photos.reconcile(con)
             print("Photo cleanup complete.")
     elif cmd == "export":
@@ -555,6 +632,7 @@ def main(argv=None, default_data_dir=None, default_demo_data_dir=None):
             demo_db = (data_dir / db.FILENAME).resolve()
             if demo_db == live_db or (demo_db.is_file() and live_db.is_file() and demo_db.samefile(live_db)):
                 raise ValueError("choose a fixture directory separate from the configured shop database")
+        db.check_working_store(data_dir)
         if args.cmd == "init":
             return _init(args, data_dir)
         if args.cmd in ("demo", "serve"):
@@ -570,7 +648,11 @@ def main(argv=None, default_data_dir=None, default_demo_data_dir=None):
         if args.cmd == "auth":
             from . import operator
             return operator.configure(data_dir, action=args.action)
-        con = db.connect(data_dir, create=is_seed)
+        if args.cmd == "backup":
+            # Take the writer lock for photos, but never migrate the source before snapshotting.
+            con = sqlite3.connect(target.resolve().as_uri() + "?mode=rw", uri=True)
+        else:
+            con = db.connect(data_dir, create=is_seed, source="seed" if is_seed else "cli")
         if args.cmd == "tickets" and args.action == "edit":
             with db.transaction(con):
                 return _dispatch(con, args)

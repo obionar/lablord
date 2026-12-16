@@ -16,8 +16,10 @@ import os
 import re
 import shutil
 import sys
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 BASE = os.environ["LABLORD_URL"]
@@ -47,6 +49,277 @@ def check_white(page):
     assert bg in ("rgb(255, 255, 255)", "rgba(0, 0, 0, 0)"), bg
 
 
+def check_device_list(page):
+    page.set_viewport_size({"width": 1200, "height": 860})
+    page.goto(BASE + "/")
+    page.locator('a[href="/devices/"]').first.click()
+    results = page.locator("#devices-results")
+    expect(results).to_contain_text("Switch 2")
+    page.screenshot(path=str(SHOTS / "devices.png"))
+    page.fill("#q", "switch 2")
+    expect(results.locator(".device-row")).to_have_count(1)
+    results.locator(".device-row").click()
+    page.get_by_role("link", name="New repair").click()
+    expect(page.locator("#device_type")).to_have_value("Consoles")
+    expect(page.locator("#brand")).to_have_value("Nintendo")
+    expect(page.locator("#model")).to_have_value("Switch 2")
+    page.goto(BASE + "/devices/")
+    page.select_option('[name="device_type"]', "Smartphones")
+    expect(page.locator('[name="brand"] option:has-text("Nintendo")')).to_have_count(0)
+    # Wait for the type-only results, not just the synchronous local options.
+    # Otherwise hx-sync can cancel that request and log an avoidable sendAbort.
+    expect(page).to_have_url(re.compile(r"[?&]device_type=Smartphones(?:&|$)"))
+    expect(results).to_contain_text("Pixel 8")
+    page.select_option('[name="brand"]', "Apple")
+    expect(results.locator(".device-row")).to_have_count(4)
+    expect(results).not_to_contain_text("iPad")
+    for width in (320, 640):
+        page.set_viewport_size({"width": width, "height": 690})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=str(SHOTS / f"devices-{width}.png"))
+
+
+def check_device_picker(page):
+    page.set_viewport_size({"width": 1200, "height": 860})
+    page.goto(BASE + "/tickets/new")
+    page.select_option("#customer", "1")
+    page.fill("#reported_issue", "Device draft")
+    page.fill("#serial", "000-07")
+    page.get_by_role("button", name="Show device types").click(timeout=2500)
+    expect(page.get_by_role("option", name="Consoles", exact=True)).to_be_visible()
+    page.fill("#device_type", "smart")
+    page.press("#device_type", "ArrowDown")
+    page.press("#device_type", "Enter")
+    expect(page.locator("#device_type")).to_have_value("Smartphones")
+    page.click("#brand")
+    expect(page.locator("#brand-list [role=option]")).to_have_text(["Apple", "Google", "Samsung"])
+    page.fill("#brand", "ppl")
+    page.locator("#brand-list [role=option]", has_text="Apple").click()
+    page.click("#model")
+    choices = page.locator("#model-list [role=option]")
+    expect(choices).to_have_count(4)
+    assert all("iPhone" in text for text in choices.all_text_contents())
+    page.screenshot(path=str(SHOTS / "picker.png"))
+    page.fill("#model", "15 pro")
+    page.press("#model", "Enter")
+    expect(page.locator("#model")).to_have_value("iPhone 15 Pro")
+    page.get_by_role("button", name="Show brands").click()
+    page.locator("#brand-list [role=option]", has_text="Samsung").click()
+    expect(page.locator("#model")).to_have_value("")
+    expect(page.locator("#reported_issue")).to_have_value("Device draft")
+    expect(page.locator("#serial")).to_have_value("000-07")
+    expect(page.locator("#customer")).to_have_value("1")
+    page.fill("#device_type", "Consoles")
+    page.click("#brand")
+    expect(page.locator("#brand")).to_have_value("")
+    page.press("#brand", "Escape")
+    expect(page.locator("#brand-list")).to_be_hidden()
+    page.goto(BASE + "/tickets/new")
+    page.fill("#model", " switch   2 ")
+    page.press("#model", "Tab")
+    expect(page.locator("#model")).to_have_value("Switch 2", timeout=1200)
+    expect(page.locator("#brand")).to_have_value("Nintendo")
+    expect(page.locator("#device_type")).to_have_value("Consoles")
+    page.goto(BASE + "/tickets/new")
+    page.fill("#model", "Switch 2")
+    page.locator("#model-list [role=option]", has_text="Nintendo").click()
+    expect(page.locator("#brand")).to_have_value("Nintendo")
+    expect(page.locator("#device_type")).to_have_value("Consoles")
+    page.get_by_role("button", name="Create repair", exact=True).click()
+    expect(page.locator(".ms-error")).to_contain_text("customer")
+    page.select_option("#customer", "1")
+    page.set_viewport_size({"width": 320, "height": 690})
+    page.get_by_role("button", name="Show models").click()
+    expect(choices).to_have_count(4)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=str(SHOTS / "picker-mobile.png"))
+    page.fill("#model", "New <Test> Ω")
+    expect(page.locator("#model-list")).to_contain_text("New <Test> Ω")
+    page.click("#serial")
+    page.get_by_role("button", name="Create repair", exact=True).click()
+    expect(page.locator("#repair-title")).to_contain_text("New <Test> Ω")
+    long_code = "Next-test-" + "X" * 80
+    page.fill("#model", long_code)
+    page.click("#save-repair-details")
+    expect(page.locator("#repair-title")).to_contain_text(long_code)
+    page.click("#model")
+    expect(choices.filter(has_text="New <Test> Ω")).to_have_count(1)
+    page.press("#model", "Escape")
+    page.get_by_role("link", name="View model repairs").click()
+    expect(page.locator(".model-visit")).to_have_count(1)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def check_touch_picker(page):
+    page.goto(BASE + "/tickets/new")
+    page.get_by_role("button", name="Show device types").tap()
+    page.locator("#device_type-list [role=option]", has_text="Smartphones").tap()
+    page.locator("#brand").tap()
+    page.locator("#brand-list [role=option]", has_text="Apple").tap()
+    page.locator("#model").tap()
+    page.locator("#model-list [role=option]", has_text="iPhone 15 Pro").tap()
+    expect(page.locator("#model")).to_have_value("iPhone 15 Pro")
+    page.get_by_role("button", name="Show models").tap()
+    expect(page.locator("#model-list")).to_be_visible()
+    page.get_by_role("button", name="Show models").tap()
+    expect(page.locator("#model-list")).to_be_hidden(timeout=1200)
+    page.get_by_role("button", name="Show device types").tap()
+    page.locator("#device_type-list [role=option]", has_text="Tablets").tap()
+    expect(page.locator("#brand")).to_have_value("Apple")
+    expect(page.locator("#model")).to_have_value("")
+    page.locator("#model").tap()
+    expect(page.locator("#model-list")).to_contain_text("iPad Air")
+    expect(page.locator("#model-list")).not_to_contain_text("iPhone")
+
+
+def check_history(page):
+    for kind in ("tickets", "customers", "parts"):
+        page.goto(f"{BASE}/{kind}/1")
+        summary = page.locator("#record-history summary").first
+        panel = page.locator("#history-results")
+        expect(panel).not_to_be_visible()
+        if kind == "tickets":
+            page.fill("#diagnosis_report", "UNSAVED-HISTORY-TEST")
+        summary.press("Enter")
+        expect(panel.get_by_role("heading", name="History", exact=False)).to_be_visible(timeout=3500)
+        expect(panel.locator("time").first).to_be_visible()
+        if kind == "tickets":
+            expect(page.locator("#diagnosis_report")).to_have_value("UNSAVED-HISTORY-TEST")
+        panel.screenshot(path=str(SHOTS / f"history-{kind}.png"))
+        page.emulate_media(media="print")
+        expect(panel).to_be_hidden()
+        page.emulate_media(media="screen")
+        summary.press("Enter")
+        expect(panel).to_be_hidden()
+        expect(panel.locator("section")).to_have_count(0, timeout=1000)
+
+    # Keep deliberate HTTP failures separate from the main page's error log.
+    with page.expect_popup() as opened:
+        page.evaluate("window.open('about:blank')")
+    tab = opened.value
+    errors = []
+    tab.on("pageerror", errors.append)
+    check_history_requests(tab)
+    check_repair_history_race(tab)
+    tab.close()
+    assert not errors, errors
+    check_photo_history(page)
+
+
+def hold_request(page, url, trigger):
+    delayed = []
+    page.route(url, delayed.append, times=1)
+    # Wait for the browser to process the response (or abort), not just receive it.
+    page.evaluate("""() => {
+      window.requestFinished = false;
+      document.addEventListener('htmx:beforeRequest', e => {
+        e.detail.xhr.addEventListener('loadend', () => { window.requestFinished = true; });
+      }, {once: true});
+    }""")
+    with page.expect_request(url):
+        trigger()
+
+    def release():
+        if page.evaluate("window.requestFinished"):
+            delayed[0].fallback()  # hx-sync already aborted the browser request
+        else:
+            delayed[0].continue_()
+            page.wait_for_function("window.requestFinished")
+
+    return release
+
+
+def check_history_requests(page):
+    page.goto(BASE + "/tickets/1")
+    page.fill("#diagnosis_report", "Unsubmitted draft")
+    summary = page.locator("#record-history > summary")
+    panel = page.locator("#history-results")
+    url = BASE + "/history/tickets/1"
+    # Request a real paginated fragment without needing 30 edits in the fixture.
+    page.route(url, lambda route: route.continue_(url=url + "?before=999999"), times=1)
+    summary.click()
+    expect(panel.locator("time").first).to_be_visible()
+    release = hold_request(page, url, panel.get_by_role("link", name="Newest").click)
+    expect(panel.locator("section")).to_have_count(0, timeout=1000)
+    summary.click()
+    expect(panel).to_be_hidden()
+    release()
+    expect(panel.locator("section")).to_have_count(0, timeout=1000)
+
+    # An earlier GET must not populate a new disclosure after access is lost.
+    release = hold_request(page, url, summary.click)
+    summary.click()
+    page.route(url, lambda route: route.fulfill(status=401), times=1)
+    summary.click()
+    expect(page.locator("#session-warning")).to_be_visible()
+    release()
+    expect(panel.locator("section")).to_have_count(0)
+    expect(panel.get_by_role("link", name="Open history in a new tab")).to_be_visible()
+    expect(page.locator("#diagnosis_report")).to_have_value("Unsubmitted draft")
+
+
+def check_repair_history_race(page):
+    url = BASE + "/tickets/2"
+    page.goto(url)
+    form = page.locator("#repair-work")
+    summary = page.locator("#record-history > summary")
+    panel = page.locator("#history-results")
+    save = page.locator("#save-repair-report")
+    # Trigger a disclosure without focusing the summary, then move focus during its GET.
+    page.locator("#brand").focus()
+    release = hold_request(page, BASE + "/history/tickets/2", lambda: summary.evaluate("s => s.click()"))
+    page.locator("#diagnosis_report").focus()
+    release()
+    expect(page.locator("#diagnosis_report")).to_be_focused(timeout=1000)
+    summary.click()
+
+    page.fill("#diagnosis_report", "Saved during History check")
+    release = hold_request(page, url, save.click)
+    expect(form).to_have_js_property("inert", True)
+    summary.click()
+    expect(panel.locator("time").first).to_be_visible()
+    expect(form).to_have_js_property("inert", True, timeout=1000)
+    release()
+    expect(form).to_have_js_property("inert", False)
+    expect(panel).to_contain_text("Saved during History check")
+    expect(summary).to_be_focused()
+
+    page.fill("#diagnosis_report", "Preserve me on failure")
+    page.route(url, lambda route: route.fulfill(status=503), times=1)
+    save.click()
+    expect(page.locator("#session-warning")).to_be_visible()
+    expect(form).to_have_js_property("inert", False)
+    expect(save).to_be_enabled()
+    expect(page.locator("#diagnosis_report")).to_have_value("Preserve me on failure")
+
+
+def check_photo_history(page):
+    page.goto(BASE + "/tickets/2")
+    page.fill("#repair_report", "Unsubmitted report")
+    page.locator("#record-history > summary").click()
+    panel = page.locator("#history-results")
+    expect(panel.locator("time").first).to_be_visible()
+    photo = BytesIO()
+    Image.new("RGB", (8, 8), "blue").save(photo, "PNG")
+    page.click("#photo-add")
+    page.fill("#photo-upload [name=caption]", "History test photo")
+    page.locator("#photo-upload input[multiple]").set_input_files(
+        {"name": "test.png", "mimeType": "image/png", "buffer": photo.getvalue()})
+    page.get_by_role("button", name="Upload photos").click()
+    expect(page.locator("#photo-status")).to_have_text("Photos saved.")
+    expect(panel).to_contain_text("History test photo", timeout=2000)
+    page.click(".photo-tools > summary")
+    page.fill(".photo-tools [name=caption]", "Edited caption")
+    page.get_by_role("button", name="Save photo").click()
+    expect(panel).to_contain_text("Edited caption")
+    page.click(".photo-tools > summary")
+    page.get_by_text("Delete photo…").click()
+    page.check(".photo-tools [name=confirm]")
+    page.get_by_role("button", name="Confirm delete photo").click()
+    expect(panel.locator(".history-event").first).to_contain_text(re.compile(r"Photo #\d+ removed"))
+    expect(page.locator("#repair_report")).to_have_value("Unsubmitted report")
+
+
 def main():
     if not CHROME:
         sys.exit("set CHROME=/path/to/chromium (or install chromium on PATH)")
@@ -69,6 +342,8 @@ def main():
         login(page)
         no_console_errors(page, errors)
 
+        check_history(page)
+        page.goto(BASE + "/")
         # Dashboard: verify the balances the operator actually sees.
         for label, value in (("Pending repairs", "2"), ("Pending payments", "1"),
                              ("Repair rate", "50%"), ("Out of stock", "3")):
@@ -80,7 +355,7 @@ def main():
         wide = sidebar.bounding_box()["width"]
         page.get_by_role("button", name="Collapse sidebar").press("Enter")
         assert sidebar.bounding_box()["width"] < wide
-        expect(primary.locator("svg")).to_have_count(3)
+        expect(primary.locator("svg")).to_have_count(4)
         primary.get_by_role("link", name="Inventory").click()
         expect(page.get_by_role("button", name="Expand sidebar")).to_have_attribute("aria-expanded", "false")
         inventory = page.get_by_role("navigation", name="Inventory")
@@ -206,6 +481,12 @@ def main():
         expect(page.locator(".ms-qty").first).to_have_text("8")
         page.get_by_text("Delete part…").click()
         page.get_by_role("button", name="Delete part", exact=True).click()
+        # A stock-only swap cannot renew the confirmation for the whole record.
+        expect(page.locator(".ms-notice")).to_contain_text("stock changed since confirmation")
+        errors.remove(f"HTTP 409 {page.url}")
+        expect(page.locator(".ms-qty").first).to_have_text("8")
+        page.get_by_text("Delete part…").click()
+        page.get_by_role("button", name="Delete part", exact=True).click()
         expect(page).to_have_url(re.compile(r"/parts/\?notice=part-deleted$"))
         expect(page.locator(".ms-notice")).to_contain_text("Part deleted.")
         expect(rows(page)).to_have_count(28)
@@ -255,8 +536,8 @@ def main():
         parts_panel = page.locator("#repair-parts")
         expect(parts_panel.locator("tbody tr")).to_have_count(2)
         page.fill("#part-search", "100 nf 0603")
-        expect(page.locator("#part_id option[value='1']")).to_have_attribute("hidden", "")
-        page.select_option("#part_id", value="6")
+        expect(page.locator("#part_id option[value^='1:']")).to_have_attribute("hidden", "")
+        page.select_option("#part_id", value=page.locator("#part_id option[value^='6:']").get_attribute("value"))
         qty = page.locator("#qty")
         qty.fill("")
         qty.press_sequentially("1e")
@@ -322,6 +603,7 @@ def main():
         page.select_option("#repair-payment", label="Paid")
         page.get_by_role("button", name="Save status").click()
         expect(page.locator("#notice")).to_contain_text("Status saved.")
+        expect(page.locator("#repair-work")).to_have_js_property("inert", False)
         expect(page.locator("#repair-title")).to_contain_text("Closed")
         expect(page.locator("#save-repair-status")).to_be_disabled()
         expect(page.locator("#save-repair-report")).to_be_enabled()
@@ -399,7 +681,7 @@ def main():
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         expect(primary).to_be_hidden()
         page.get_by_role("button", name="Open menu").click()
-        expect(primary.get_by_role("link")).to_have_text(["Customers", "Repairs", "Inventory"])
+        expect(primary.get_by_role("link")).to_have_text(["Customers", "Repairs", "Devices", "Inventory"])
         menu = page.locator("#account summary")
         profile = page.get_by_role("link", name="View Profile")
         menu.press("Enter")
@@ -431,6 +713,10 @@ def main():
             for path in ("/", "/tickets/1", "/tickets/new", "/tickets/", "/customers/", "/parts/"):
                 page.goto(BASE + path)
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), (width, path)
+                if path == "/tickets/1":
+                    page.locator("#record-history summary").first.click()
+                    expect(page.locator("#history-results time").first).to_be_visible()
+                    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), width
                 if path == "/tickets/":
                     assert page.locator("#tickets-results .ms-table-wrap").evaluate(
                         "el => el.scrollWidth <= el.clientWidth"
@@ -448,6 +734,19 @@ def main():
         plain = ctx.new_page()
         login(plain)
         no_console_errors(plain, errors)
+        plain.goto(BASE + "/devices/")
+        plain.fill("#q", "switch 2")
+        plain.get_by_role("button", name="Find", exact=True).click()
+        expect(plain.locator(".device-row")).to_have_count(1)
+        plain.locator(".device-row").click()
+        plain.get_by_role("link", name="New repair").click()
+        expect(plain.locator("#model")).to_have_value("Switch 2")
+        plain.goto(BASE + "/tickets/1")
+        plain.locator("#record-history summary").first.click()
+        with ctx.expect_page() as opened:
+            plain.locator("#history-results a").click()
+        expect(opened.value.locator("#history-results time").first).to_be_visible()
+        opened.value.close()
         plain.goto(BASE + "/parts/")
         expect(rows(plain)).to_have_count(28)
         plain.locator("#account summary").click()
@@ -471,11 +770,11 @@ def main():
         expect(plain.locator("#repair_report")).to_have_value("No-JavaScript draft")
         expect(plain.locator("#parts")).to_have_value("25.50")
         plain.fill("#parts", "0.00")
-        plain.select_option("#part_id", value="4")
+        plain.select_option("#part_id", value=plain.locator("#part_id option[value^='4:']").get_attribute("value"))
         plain.get_by_role("button", name="Add part").click()
         expect(plain.locator("#notice")).to_contain_text("Only 0 in stock")
         expect(plain.locator("tr", has_text="1 MΩ resistor")).to_have_count(0)
-        plain.select_option("#part_id", value="6")
+        plain.select_option("#part_id", value=plain.locator("#part_id option[value^='6:']").get_attribute("value"))
         plain.get_by_role("button", name="Add part").click()
         expect(plain.locator("#notice")).to_contain_text("Part added.")
         expect(plain.locator("#repair_report")).to_have_value("No-JavaScript draft")
@@ -536,10 +835,55 @@ def main():
         with stalled.expect_response(re.compile(r"/tickets/1/version$"), timeout=14000):
             stalled.goto(BASE + "/tickets/1")
         stalled.close()
+        check_device_list(page)
+        check_device_picker(page)
+        touch = browser.new_page(viewport={"width": 360, "height": 680}, is_mobile=True, has_touch=True)
+        login(touch)
+        no_console_errors(touch, errors)
+        check_touch_picker(touch)
+        check_complete_device_path(page)
+        check_device_casefold(page)
 
         browser.close()
         assert not errors, errors
         print("browser acceptance: OK")
+
+
+def check_complete_device_path(page):
+    # A missing type is not a change of type, even if the full path is new.
+    page.goto(BASE + "/tickets/new")
+    page.select_option("#customer", "1")
+    page.fill("#brand", "Nintendo")
+    page.fill("#model", "Game Boy")
+    page.get_by_role("button", name="Create repair", exact=True).click()
+    expect(page.locator("#repair-title")).to_contain_text("Nintendo Game Boy")
+    expect(page.locator("#device_type")).to_have_value("")
+    page.get_by_role("button", name="Show device types").click()
+    page.get_by_role("option", name="Consoles", exact=True).click()
+    expect(page.locator("#brand")).to_have_value("Nintendo")
+    expect(page.locator("#model")).to_have_value("Game Boy")
+    page.click("#save-repair-details")
+    expect(page.locator("#notice")).to_contain_text("Repair details saved.")
+    page.get_by_role("link", name="View model repairs").click()
+    expect(page.locator(".device-page h1")).to_have_text("Game Boy")
+    expect(page.locator(".device-page .ms-subbar")).to_contain_text("Consoles / Nintendo")
+
+
+def check_device_casefold(page):
+    # Full folds, final sigma, and a distinct dotless i that uppercases to I.
+    for brand, edited in (("Straße", "STRASSE"), ("ΟΔΟΣ", "οδοσ"), ("Iris", "ıris")):
+        page.goto(BASE + "/tickets/new")
+        page.select_option("#customer", "1")
+        page.fill("#brand", brand)
+        page.fill("#model", "Meter")
+        page.get_by_role("button", name="Create repair", exact=True).click()
+        expect(page.locator("#repair-title")).to_contain_text(f"{brand} Meter")
+        page.fill("#brand", edited)
+        page.press("#brand", "Tab")
+        same = brand.casefold() == edited.casefold()
+        expect(page.locator("#model")).to_have_value("Meter" if same else "")
+        if same:
+            expect(page.locator("#model-list")).to_contain_text("Meter")
 
 
 if __name__ == "__main__":

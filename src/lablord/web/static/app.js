@@ -1,32 +1,29 @@
 try { localStorage.removeItem("htmx-history-cache"); } catch (_) {}
-document.addEventListener("htmx:afterSwap", function () {
-  var repairForm = document.getElementById("repair-work");
-  if (repairForm) repairForm.inert = false;
-  if (!window.__active) return;
-  var el = document.getElementById(window.__active);
-  if (el) el.focus();
-  window.__active = null;
-});
 document.addEventListener("htmx:beforeRequest", function (e) {
-  window.__active = document.activeElement && document.activeElement.id;
-  var f = e.detail.elt.closest && e.detail.elt.closest("form");
-  if (!f) return;
-  f.setAttribute("aria-busy", "true");
-  f.querySelectorAll("button[type=submit]:enabled").forEach(function (b) {
+  const form = e.detail.elt.closest("form");
+  if (!form) return;
+  const focusId = form.contains(document.activeElement) && document.activeElement.id;
+  form.setAttribute("aria-busy", "true");
+  form.querySelectorAll("button[type=submit]:enabled").forEach(function (b) {
     b.dataset.busy = "";
     b.disabled = true;
   });
-});
-document.addEventListener("htmx:afterRequest", function (e) {
-  var f = e.detail.elt.closest && e.detail.elt.closest("form");
-  if (!f) return;
-  f.removeAttribute("aria-busy");
-  if (f.id === "repair-work") f.inert = false;
-  f.querySelectorAll("button[data-busy]").forEach(function (b) {
-    delete b.dataset.busy;
-    b.disabled = false;
+  // Only this request can release its form, even on failure or a whole-ticket swap.
+  e.detail.xhr.addEventListener("loadend", () => {
+    const current = form.id === "repair-work" ? document.getElementById(form.id) : form;
+    if (current?.isConnected) {
+      current.removeAttribute("aria-busy");
+      if (current.id === "repair-work") current.inert = false;
+      current.querySelectorAll("button[data-busy]").forEach(function (b) {
+        delete b.dataset.busy;
+        b.disabled = false;
+      });
+      refreshSaves(current);
+    }
+    if (focusId && document.activeElement === document.body) {
+      document.getElementById(focusId)?.focus({preventScroll: true});
+    }
   });
-  refreshSaves(f);
 });
 document.addEventListener("htmx:beforeSend", function (e) {
   if (e.detail.elt.id === "repair-work") e.detail.elt.inert = true;
@@ -176,8 +173,30 @@ if (toggle) {
 
 // Never replace a draft with a login form or automatically resubmit a write.
 const sessionWarning = document.getElementById("session-warning");
-document.addEventListener("htmx:responseError", event => {
-  if ([401, 403, 503].includes(event.detail.xhr.status)) {
+const storeWarning = document.getElementById("store-warning");
+function warnStoreChanged() {
+  sessionWarning.hidden = true;
+  storeWarning.hidden = false;
+  storeWarning.scrollIntoView({block: "nearest"});
+}
+window.addEventListener("store-changed", warnStoreChanged);
+document.addEventListener("submit", event => {
+  if (!storeWarning.hidden && event.target.elements.namedItem("_store")) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    warnStoreChanged();
+  }
+}, true);
+// Listen on the swap target: a history pagination link may already be detached.
+document.addEventListener("htmx:beforeSwap", event => {
+  const xhr = event.detail.xhr;
+  const store = xhr.getResponseHeader("X-Store");
+  if (xhr.getResponseHeader("X-Store-Changed") || (store && store !== document.body.dataset.store)) {
+    event.preventDefault();
+    warnStoreChanged();
+    return;
+  }
+  if (!event.defaultPrevented && [401, 403, 503].includes(xhr.status)) {
     sessionWarning.hidden = false;
     sessionWarning.scrollIntoView({block: "nearest"});
   }
@@ -186,9 +205,42 @@ document.getElementById("resume-session").addEventListener("click", async () => 
   try {
     const response = await fetch("/session", {cache: "no-store", redirect: "error"});
     if (!response.ok) return;
+    if (response.headers.get("X-Store") !== document.body.dataset.store) {
+      warnStoreChanged();
+      return;
+    }
     const token = await response.text();
     document.querySelectorAll('input[name="_csrf"]').forEach(input => { input.value = token; });
     sessionWarning.hidden = true;
     window.dispatchEvent(new Event("focus"));
   } catch { /* Leave the retry prompt visible while offline. */ }
 });
+
+// History lives outside the edit forms. Only fetch it while disclosed.
+const historyPanel = document.getElementById("record-history");
+if (historyPanel) {
+  const results = document.getElementById("history-results");
+  const fallback = results.querySelector("a");
+  let pending;
+  function clearHistory(request = null) {
+    pending = request;
+    results.replaceChildren(fallback);
+  }
+  function refreshHistory() {
+    if (historyPanel.open && window.htmx) htmx.trigger(results, "history-open");
+  }
+  // Pagination targets the same live region as the initial load and post-save refreshes.
+  results.addEventListener("htmx:beforeRequest", event => clearHistory(event.detail.xhr));
+  results.addEventListener("htmx:beforeSwap", event => {
+    if (!historyPanel.open || pending !== event.detail.xhr) event.preventDefault();
+  });
+  historyPanel.addEventListener("toggle", () => {
+    if (historyPanel.open) refreshHistory();
+    else clearHistory();
+  });
+  document.addEventListener("photos-saved", refreshHistory);
+  document.addEventListener("htmx:afterRequest", event => {
+    const request = event.detail;
+    if (request.successful && request.requestConfig.verb === "post") refreshHistory();
+  });
+}

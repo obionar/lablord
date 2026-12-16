@@ -3,7 +3,7 @@
 <div class="ms-panel__header"><h1 id="new-repair-title">New repair</h1></div>
 <div class="ms-panel__body">
 <form class="ms-form repair-intake" method="post" action="/tickets/new" hx-post="/tickets/new" hx-target="#ticket-form">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 <div>
 <div class="ms-field"><label class="ms-label" for="customer">Customer (required)</label>
 <div class="ms-field js-picker" hidden><label class="ms-label" for="customer-search">Search by name, company or phone</label><input id="customer-search" type="search" data-filter-select="customer" autocomplete="off"></div>
@@ -29,7 +29,7 @@
 {% else %}
 <div class="repair-screen">
 <form class="ms-form repair-work" id="repair-work" method="post" action="/tickets/{{ ticket.id }}" hx-post="/tickets/{{ ticket.id }}" hx-target="#ticket-form" novalidate>
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 <input type="hidden" name="back" value="{{ back }}">
 <button hidden type="submit" name="action" value="review"></button>
 {% include "_ticket_details.html" %}

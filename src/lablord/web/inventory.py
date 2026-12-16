@@ -161,7 +161,10 @@ def page_parts(con, render, q="", category=None, location=None, stock="", notice
 
 
 def page_part(con, render, pid, notice=None):
-    return Result(200, render("part_form.html", **_part_kw(con, core.get_component(con, pid), notice=notice)))
+    with db.transaction(con, immediate=False):
+        part, revision = core.component_delete_scope(con, pid)
+        kw = _part_kw(con, part, notice=notice)
+    return Result(200, render("part_form.html", delete_snapshot=revision, **kw))
 
 
 def page_part_new(con, render, category=None, location=None):
@@ -265,10 +268,11 @@ def act_part_adjust(con, render, pid, form, htmx):
 
 def act_part_delete(con, render, pid, form, htmx):
     try:
-        core.delete_component(con, pid)
+        core.delete_component(con, pid, expected_revision=form.get("delete_snapshot", ""))
     except core.ValidationError as e:
-        kw = _part_kw(con, core.get_component(con, pid), notice=_notice("error", str(e)))
-        return Result(409, render("part_form.html", **kw))
+        result = page_part(con, render, pid, _notice("error", str(e)))
+        result.status = 409
+        return result
     return _redirect("/parts/?notice=part-deleted", htmx)
 
 

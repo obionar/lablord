@@ -7,13 +7,17 @@
 <div class="ms-panel__header"><h2>Details</h2></div>
 <div class="ms-panel__body"><div id="part-form">{% include "_part_form.html" %}</div></div>
 </section>
+{% with kind="parts", rid=part.id %}{% include "_history_button.html" %}{% endwith %}
+{% if delete_snapshot %}
 <section class="ms-section">
 <details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete part…</summary>
 <form method="post" action="/parts/{{ part.id }}/delete">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 {% include "_delete_generation.html" %}
+<input type="hidden" name="delete_snapshot" value="{{ delete_snapshot }}">
 <p>This permanently removes <strong>{{ part.name }}</strong> and its stock count.</p>
 <button class="ms-button ms-button--danger" type="submit">Delete part</button>
 </form></details>
 </section>
+{% endif %}
 {% endblock %}

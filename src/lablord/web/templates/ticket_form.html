@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{% if ticket %}{{ [ticket.brand, ticket.model, ticket.device_type]|select|join(' ') or 'Repair' }} #{{ ticket.id }}{% else %}New repair{% endif %} — {{ shop_name }}{% endblock %}
 {% block content %}
+<script src="/static/device-picker.js" defer></script>
 {% if ticket %}
 <p id="ticket-update-status" class="ms-sr-only" role="status"></p>
 <div id="ticket-update" class="ms-wrap" hidden>
@@ -14,6 +15,7 @@
 {% endif %}
 <div id="ticket-form" {% if ticket %}class="repair-ticket"{% endif %}>{% include "_ticket_form.html" %}</div>
 {% if ticket %}
+{% with kind="tickets", rid=ticket.id %}{% include "_history_button.html" %}{% endwith %}
 {% if photos is defined %}{% include "_photos.html" %}{% endif %}
 {% include "_ticket_footer.html" %}
 {% endif %}

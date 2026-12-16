@@ -17,17 +17,21 @@ def _upload(con, tid, stage, caption):
     if not 1 <= len(files) <= 4:
         bottle.abort(400, "Choose one to four photos.")
     messages = []
-    saved = 0
+    accepted = created = 0
     for i, upload in enumerate(files, 1):
         try:
-            row = photos.add_photo(con, tid, upload.file, stage, caption)
-            messages.append(f"{i}: Saved as photo #{row['id']}.")
-            saved += 1
+            row, new = photos.upload_photo(con, tid, upload.file, stage, caption)
+            if new:
+                messages.append(f"{i}: Saved as photo #{row['id']}.")
+                created += 1
+            else:
+                messages.append(f"{i}: Duplicate — photo #{row['id']} already in this stage, unchanged.")
+            accepted += 1
         except inventory.ValidationError as e:
             messages.append(f"{i}: Failed — {e}")
         except (OSError, sqlite3.Error):
             messages.append(f"{i}: Failed — check disk space and permissions before retrying.")
-    return messages, saved
+    return messages, accepted, created
 
 
 def install(app, conn, render):
@@ -35,6 +39,7 @@ def install(app, conn, render):
     @app.post(ROOT + "/<pid:int>/<action:re:edit|delete>")
     def gallery(tid, pid=None, action=None):
         with conn() as con:
+            created = 0
             try:
                 ticket = _ticket(con, tid)
                 if request.method == "GET":
@@ -44,7 +49,7 @@ def install(app, conn, render):
                 stage, caption = data.get("stage", ""), data.get("caption", "")
                 expected = data.get("expected", "")
                 values = {}
-                saved = 1
+                accepted = 1
                 if action == "edit":
                     photos.edit_photo(con, tid, pid, stage, caption, expected)
                     messages = ["Photo saved."]
@@ -54,11 +59,11 @@ def install(app, conn, render):
                     photos.delete_photo(con, tid, pid, expected)
                     messages = ["Photo deleted."]
                 else:
-                    messages, saved = _upload(con, tid, stage, caption)
-                    values = dict(stage=stage, caption=caption if saved < len(messages) else "")
+                    messages, accepted, created = _upload(con, tid, stage, caption)
+                    values = dict(stage=stage, caption=caption if accepted < len(messages) else "")
             except inventory.ValidationError as e:
                 response.status = 409
-                messages, saved = [str(e)], 0
+                messages, accepted = [str(e)], 0
                 if action == "edit":
                     values = dict(draft_id=pid, draft=data)
             except (NotFound, inventory.NotFound, OverflowError):
@@ -68,8 +73,10 @@ def install(app, conn, render):
 
             rows = photos.list_photos(con, tid)
             if request.headers.get("Accept") == "application/json":
-                result = dict(messages=messages, failed=saved < len(messages))
-                if saved:
+                result = dict(messages=messages, failed=accepted < len(messages))
+                if action is None:
+                    result["created"] = created
+                if accepted:
                     result["count"], snapshot = core.photo_scope(rows)
                     result["html"] = render("_photo_list.html", ticket=ticket, photo_rows=rows,
                                             photo_snapshot=snapshot)

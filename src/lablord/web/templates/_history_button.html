@@ -1,0 +1,8 @@
+{% set url = '/history/' ~ kind ~ '/' ~ rid %}
+<details id="record-history" class="ms-disclosure record-history" hx-history="false">
+  <summary class="ms-button ms-button--small"><span class="history-collapse">Collapse </span>History</summary>
+  <div id="history-results" hx-get="{{ url }}" hx-trigger="history-open" hx-sync="this:replace"
+       tabindex="0" role="group" aria-label="History entries" aria-live="polite">
+    <a href="{{ url }}" target="_blank" rel="noopener">Open history in a new tab</a>
+  </div>
+</details>

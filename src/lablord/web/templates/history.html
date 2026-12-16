@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}History · #{{ rid }} — {{ shop_name }}{% endblock %}
+{% block content %}
+<div class="record-history" hx-history="false">
+  <p><a href="/{{ kind }}/{{ rid }}">← Back to {{ kind[:-1] }} #{{ rid }}</a></p>
+  <div id="history-results">{% include "_history.html" %}</div>
+</div>
+{% endblock %}

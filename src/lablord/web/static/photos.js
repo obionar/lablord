@@ -40,7 +40,7 @@
         summary.className = "photo-warning";
         form.querySelector("button").before(summary);
       }
-      summary.textContent = `Photos to delete: ${count.textContent}`;
+      summary.textContent = `Photo references to remove: ${count.textContent}`;
     }
   }
   prepare();
@@ -97,6 +97,10 @@
     if (file) data.set("photo", file);
     const response = await fetch(form.action, {method: "POST", body: data, redirect: "error",
       headers: {Accept: "application/json", "X-CSRF-Token": data.get("_csrf")}});
+    if (response.headers.has("X-Store-Changed")) {
+      window.dispatchEvent(new Event("store-changed"));
+      throw new Error("Store changed. Verify the repair before uploading.");
+    }
     if ([401, 403, 503].includes(response.status)) {
       const warning = document.getElementById("session-warning");
       warning.hidden = false;
@@ -133,29 +137,38 @@
     if (gallery.inert) return;
     gallery.inert = true;
     status.textContent = "Saving…";
+    let saved = false;
     try {
       if (form !== upload) {
-        status.textContent = (await send(form)).messages[0];
+        const result = await send(form);
+        saved = !result.failed;
+        status.textContent = result.messages[0];
       } else if (!pending.size) {
         status.textContent = "Choose photos first.";
       } else {
+        let duplicate = false;
         for (const [item, file] of pending) {
           const result = await send(form, file);
           item.querySelector("p").textContent = result.messages[0];
           if (!result.failed) {
+            if (result.created) saved = true;
+            else duplicate = true;
             URL.revokeObjectURL(item.querySelector("img").src);
             item.querySelector("button").remove();
             item.className = "saved";
             pending.delete(item);
           }
         }
-        status.textContent = pending.size ? "Retry uploads to send only the failed files." : "Photos saved.";
+        if (pending.size) status.textContent = "Review failed uploads before retrying. Only failed files remain queued.";
+        else if (duplicate) status.textContent = saved ? "New photos saved. Duplicates unchanged." : "Already uploaded. No changes.";
+        else status.textContent = "Photos saved.";
         if (!pending.size) upload.elements.caption.value = "";
       }
     } catch (error) {
       status.textContent = "Save interrupted. " + error.message;
     } finally {
       gallery.inert = false;
+      if (saved) document.dispatchEvent(new Event("photos-saved"));
     }
   };
 })();

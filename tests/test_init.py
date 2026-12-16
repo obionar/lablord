@@ -7,6 +7,64 @@ from helpers import Scratch
 
 
 class InitAndDemo(Scratch):
+    def test_creation_refuses_orphan_sidecars_before_touching_storage(self):
+        for suffix in ("-wal", "-shm", "-journal"):
+            for args in (("init",), ("init", "--demo"), ("init", "--force", "--yes"),
+                         ("seed",), ("seed", "--force", "--yes"), None):
+                with self.subTest(suffix=suffix, args=args):
+                    folder = self.root / (str(args) + suffix)
+                    folder.mkdir()
+                    sidecar = folder / (db.FILENAME + suffix)
+                    sidecar.write_bytes(b"recover me")
+                    if args:
+                        code, _, err = self.run_cli("--data-dir", str(folder), *args)
+                        self.assertEqual(code, 1, err)
+                        self.assertIn("sidecar", err)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "sidecar"):
+                            db.connect(folder).close()
+                    self.assertEqual(list(folder.iterdir()), [sidecar])
+                    self.assertEqual(sidecar.read_bytes(), b"recover me")
+
+    def test_creation_refuses_dangling_database_symlink(self):
+        for args in (("init",), ("init", "--force", "--yes"), ("seed",),
+                     ("seed", "--force", "--yes"), ("stats",), None):
+            with self.subTest(args=args):
+                folder = self.root / str(args)
+                recovery = folder / "recovery"
+                recovery.mkdir(parents=True)
+                link = folder / db.FILENAME
+                target = recovery / "missing.db"
+                link.symlink_to(target)
+                sidecars = {target.name + suffix: b"recover me" for suffix in ("-wal", "-shm", "-journal")}
+                for name, data in sidecars.items():
+                    (recovery / name).write_bytes(data)
+                if args:
+                    code, _, err = self.run_cli("--data-dir", str(folder), *args)
+                    self.assertEqual(code, 1, err)
+                    self.assertIn("symlink", err)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "symlink"):
+                        db.connect(folder).close()
+                self.assertEqual(link.readlink(), target)
+                self.assertEqual({p.name: p.read_bytes() for p in recovery.iterdir()}, sidecars)
+
+    def test_forced_init_refuses_dangling_symlink_before_staging(self):
+        link = self.root / db.FILENAME
+        target = self.root / "missing.db"
+        link.symlink_to(target)
+        with self.assertRaisesRegex(RuntimeError, "symlink"):
+            db.initialize(self.root, populate=lambda con: self.fail("started staging"), overwrite=True)
+        self.assertEqual(link.readlink(), target)
+        self.assertFalse(target.exists())
+
+    def test_init_rechecks_for_sidecars_before_publication(self):
+        sidecar = self.live / (db.FILENAME + "-wal")
+        with self.assertRaisesRegex(RuntimeError, "sidecar"):
+            db.initialize(self.live, populate=lambda con: sidecar.write_bytes(b"recover me"))
+        self.assertEqual(list(self.live.iterdir()), [sidecar])
+        self.assertEqual(sidecar.read_bytes(), b"recover me")
+
     def test_real_init_creates_empty_database(self):
         code, out, err = self.run_cli("init")
         self.assertEqual((code, err), (0, ""))

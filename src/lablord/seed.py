@@ -3,7 +3,7 @@ import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import core, db
+from . import core, db, devices
 
 
 DEMO_FIXTURE = Path(__file__).with_name("fixtures") / "demo.json"
@@ -71,6 +71,31 @@ COMPONENTS = [
 ]
 
 
+# Only the bundled synthetic fixture has these known aliases. Never guess on a shop upgrade.
+DEMO_TYPES = {
+    "camera": "Cameras", "coffee machine": "Coffee machines", "console": "Consoles",
+    "desktop": "Desktops", "dishwasher": "Dishwashers", "laptop": "Laptops",
+    "microwave": "Microwaves", "monitor": "Monitors", "phone": "Smartphones",
+    "power tool": "Power tools", "printer": "Printers", "router": "Routers",
+    "tablet": "Tablets", "tv": "TVs", "vacuum": "Vacuums", "washing machine": "Washing machines",
+}
+
+
+def _demo_devices(con):
+    # Examples for disposable stores only. No added customers or repair visits.
+    for kind, brand, models in (
+        ("Consoles", "Nintendo", ("Switch", "Switch Lite", "Switch OLED", "Switch 2")),
+        ("Consoles", "Sony", ("PlayStation 4", "PlayStation 5")),
+        ("Consoles", "Microsoft", ("Xbox Series S", "Xbox Series X")),
+        ("Smartphones", "Apple", ("iPhone 14", "iPhone 15", "iPhone 15 Pro", "iPhone 16")),
+        ("Smartphones", "Samsung", ("Galaxy S23", "Galaxy S24")),
+        ("Smartphones", "Google", ("Pixel 8", "Pixel 9")),
+        ("Tablets", "Apple", ("iPad Air", "iPad mini")),
+    ):
+        for model in models:
+            devices.resolve(con, kind, brand, model)
+
+
 @db.atomic
 def seed(con, force=False):
     filename = con.execute("PRAGMA database_list").fetchone()[2]
@@ -78,13 +103,15 @@ def seed(con, force=False):
             or con.execute("SELECT 1 FROM ticket_photos LIMIT 1").fetchone()):
         raise core.RuleError("Cannot reseed a database with repair photos. Use a fresh directory.")
     tables = ("ticket_parts", "tickets", "customers", "components", "categories", "locations")
+    reset = (*tables, "device_models", "device_types", "device_brands")
     if not force:
-        for table in tables:
+        for table in reset:
             if con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]:
                 raise core.RuleError("database is not empty; use --force to reseed")
     db.renew_generation(con)
-    for table in tables:
+    for table in reset:
         con.execute(f"DELETE FROM {table}")
+    _demo_devices(con)
 
     ada = core.add_customer(con, "Ada Lovelace", phone="555-0101", mail="ada@example.test", location="London")
     grace = core.add_customer(con, "Grace Hopper", phone="555-0102", mail="grace@example.test", location="New York")
@@ -160,10 +187,14 @@ def import_demo(con):
             for row in rows:
                 if not isinstance(row, dict) or row.keys() != set(columns):
                     raise ValueError(f"unexpected columns in {table} row")
+                if table == "tickets":
+                    row["device_type"] = DEMO_TYPES.get(row["device_type"], row["device_type"])
                 for column in ("created_at", "updated_at"):
                     if column in columns:
                         shifted = datetime.fromisoformat(row[column]) + delta
                         row[column] = shifted.isoformat(sep=" ", timespec="seconds")
                 con.execute(sql, tuple(row[column] for column in columns))
+        devices.backfill(con)
+        _demo_devices(con)
     except (KeyError, TypeError, ValueError, sqlite3.IntegrityError) as exc:
         raise ValueError(f"invalid demo fixture: {exc}") from exc

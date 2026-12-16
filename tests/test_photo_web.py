@@ -4,7 +4,7 @@ import re
 
 from PIL import Image
 
-from lablord import core
+from lablord import core, photos
 from helpers import Client, WebCase
 
 
@@ -29,7 +29,7 @@ class PhotoWeb(WebCase):
         Image.new("RGB", (6, 8), color).save(data, "PNG")
         return data.getvalue()
 
-    def upload(self, *files, url=URL, ajax=False, token=None):
+    def upload(self, *files, url=URL, ajax=False, token=None, caption="café <b>"):
         def multipart(env, start):
             env["CONTENT_TYPE"] = "multipart/form-data; boundary=example"
             if not ajax:
@@ -38,7 +38,7 @@ class PhotoWeb(WebCase):
 
         client = Client(multipart)
         client.cookie, client.csrf = self.client.cookie, self.client.csrf
-        fields = {"_csrf": token if token is not None else client.csrf, "stage": "final", "caption": "café <b>"}
+        fields = {"_store": self.client.store, "_csrf": token if token is not None else client.csrf, "stage": "final", "caption": caption}
         body = b"".join(f'--example\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
                         for k, v in fields.items())
         for data in files:
@@ -69,6 +69,40 @@ class PhotoWeb(WebCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["count"], 1)
         self.assertEqual(core.get_ticket(self.con, 3), before)
+
+    def test_duplicate_feedback_and_caption_conflict(self):
+        data = self.image()
+        new = json.loads(self.upload(data, ajax=True)[2])
+        self.assertIn("Saved as photo #1", new["messages"][0])
+        before = self.con.execute("SELECT count(*) FROM record_history").fetchone()[0]
+        same = json.loads(self.upload(data, ajax=True, caption=" café <b> ")[2])
+        self.assertFalse(same["failed"])
+        self.assertIn("unchanged", same["messages"][0])
+        self.assertEqual((new["created"], same["created"]), (1, 0))
+        conflict = json.loads(self.upload(data, ajax=True, caption="draft")[2])
+        self.assertTrue(conflict["failed"])
+        self.assertIn("caption", conflict["messages"][0])
+        self.assertIn("Edit photo #1", conflict["messages"][0])
+        page = self.upload(data, caption="draft")[2]
+        self.assertIn('value="draft"', page)
+        self.assertIn("1: Failed", page)
+        self.assertEqual(photos.get_photo(self.con, 1, 1)["caption"], "café <b>")
+        self.assertEqual(self.con.execute("SELECT count(*) FROM record_history").fetchone()[0], before)
+
+    def test_duplicate_bad_original_is_a_per_file_failure(self):
+        data = self.image()
+        self.upload(data)
+        path = photos.path_for(self.con, photos.get_photo(self.con, 1, 1))
+        path.rename(self.root / "held")
+        status, _, page = self.upload(data, self.image("red"))
+        self.assertEqual(status, 200)
+        self.assertIn("1: Failed", page)
+        self.assertIn("2: Saved", page)
+        path.write_bytes(data[:-1])
+        result = json.loads(self.upload(data, ajax=True)[2])
+        self.assertTrue(result["failed"])
+        self.assertIn("damaged", result["messages"][0])
+        self.assertEqual(path.read_bytes(), data[:-1])
 
     def test_upload_limits_and_csrf(self):
         self.assertEqual(self.upload(self.image(), token="bad")[0], 403)
@@ -103,6 +137,21 @@ class PhotoWeb(WebCase):
         self.assertIn("Previous", self.get(URL + "/view?photo=2")[2])
         page = self.get("/tickets/1")[2]
         self.assertNotIn("café", page.split('class="repair-print"')[1].split('</article>')[0])
+
+    def test_delete_retention_warnings(self):
+        gallery = self.upload(self.image())[2]
+        ticket = self.get("/tickets/1")[2].split('id="delete-repair"')[1].split('</form>')[0]
+        customer = self.get("/customers/1")[2].split('id="customer-repair-management"')[1]
+        for page in (ticket, customer):
+            with self.subTest(page=page[:30]):
+                self.assertIn("photo references", page)
+                self.assertIn("files remain", page)
+                self.assertIn("photos-cleanup", page)
+                self.assertIn("backups", page)
+        self.assertIn("may still identify", customer)
+        self.assertIn("ticket history", gallery)
+        self.assertIn("backups", gallery)
+        self.assertNotIn("Permanently delete", gallery)
 
     def test_edit_snapshot_and_explicit_deletion(self):
         page = self.upload(self.image())[2]

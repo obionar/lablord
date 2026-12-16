@@ -52,7 +52,8 @@ class Cli(unittest.TestCase):
         code, out, _ = self.run_cli("parts", "adjust", str(pid), "-2")
         self.assertEqual(code, 0)
         self.assertIn("5 -> 3", out)
-        self.assertEqual(self.run_cli("parts", "delete", str(pid), "--yes")[0], 0)
+        revision = json.loads(self.run_cli("parts", "show", str(pid), "--json")[1])["delete_revision"]
+        self.assertEqual(self.run_cli("parts", "delete", str(pid), "--yes", "--expected-revision", revision)[0], 0)
         self.assertEqual(self.run_cli("parts", "show", str(pid))[0], 1)
 
     def test_adjust_below_zero_fails(self):

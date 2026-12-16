@@ -18,6 +18,7 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 ## Repair workflows
 
 - Resolve the customer with `customers list --search NAME --json` or `customers show ID --json`. A search hit is not necessarily a match. Ask if ambiguous; if no customer exists, create one only when authorized (`customers add --name NAME --json` returns `{"id": ...}`). Verify a new customer with `customers show`.
+- Use `devices list --search TEXT --json` to find a reusable device path and `devices show ID --json` for its repairs. A model is not a physical unit. Confirm the customer and serial independently. Use the selected type, brand and model text at intake; a new combination is saved with the ticket.
 - Create the ticket with `tickets new --customer ID --device-type T --brand B --model M --serial S --issue TEXT --json`. Include only known details. Read back the returned `id` with `tickets show ID --json` and verify the customer and requested fields before reporting the ticket number.
 - If a create or other non-idempotent write has an uncertain outcome (timeout or lost response), look for the result first. Do not retry blindly; ask if multiple records match or the outcome cannot be established.
 - Set only the requested status or flag. Closing, repairing, paying, and picking up are separate facts. Before setting a closed-only flag, verify state; do not close a ticket just to set a flag unless closing is authorized too. Read back changed fields after writes.
@@ -27,6 +28,8 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 - Bench queue: `tickets list --status open --json`; pickup queue: `tickets list --awaiting-pickup --json` (all closed and not picked up, including unrepaired returns). Check `repaired` before describing a device as fixed.
 - Chase delayed payments: `tickets list --picked-up --unpaid --json` (picked up but not paid).
 - Dashboard numbers and a check of the configured initialized shop: `stats --json` (pending repairs, pending payments, repair rate, out-of-stock parts). A normal check may enforce the database file mode but does not edit repair records. Inspect only the confirmed store.
+
+- For private changes to one existing record use `history customers ID --json`, `history tickets ID --json` or `history parts ID --json`. Pass `--before` with the `next` cursor for older events. Never include historical contact information, private reports or stock notes in customer paperwork. The log starts at initialization or upgrade; it cannot prove the absence of earlier changes.
 
 ## Inventory workflows
 
@@ -58,8 +61,8 @@ LabLord is a single-shop repair manager with a parts inventory: customers, repai
 
 ## Safety
 
-- Before using `--yes`, confirm the exact record and destructive scope with the user. For customer cascade, use `customers show ID --json` to review the ticket IDs and get `cascade_snapshot`; pass it as `--expected-cascade` with `--cascade --yes`. For tickets with attachments, review `photo_count` and pass `photo_snapshot` from `tickets show ID --json` as `--expected-photos` with `--yes`. A customer with photos requires `--expected-cascade` even without `--cascade`. If the scope has changed, get fresh confirmation. Keep customer contact details and exports out of responses unless requested.
-- SQL/JSON exports omit photo bytes. Use `backup NEW_DIRECTORY` and `restore BACKUP --to NEW_DIRECTORY` for a complete database and photo copy. Follow the deployment's backup policy. If the host owns backups, do not schedule backups or export customer data from the container unless asked. If an export is authorized, write it to a separate directory, never beside SQLite's managed files.
+- Before any destructive action, confirm the exact record and scope with the user. For customers, tickets and parts, review `show ID --json` and pass its `delete_revision` as `--expected-revision` with `--yes`. Review linked work even for unlink-only deletion; `--expected-cascade` with `cascade_snapshot` is a customer alias. Tickets with photos also require `--expected-photos` with `photo_snapshot`. Deletion does not erase archived photos or automatically remove unreferenced files. If refused, get fresh confirmation; never auto-retry. Keep contact details and exports private.
+- SQL/JSON exports omit photo bytes. Use `backup NEW_DIRECTORY` and `restore BACKUP --to NEW_DIRECTORY` for a complete database and photo copy. Never open a backup directory as a store. Restore to a fresh directory, verify records and reopen forms. Preserve orphaned SQLite sidecars for recovery, even when the main file is missing. Follow the deployment's backup policy. If the host owns backups, do not schedule backups or export customer data from the container unless asked. If an export is authorized, write it to a separate directory, never beside SQLite's managed files.
 - Stop processes using the database before `init --force`; non-interactive replacement also needs `--yes`. Use `init --demo` only for demo/temporary stores.
 - `seed` requires an explicit scratch `--data-dir` and refuses the configured shop database. It also refuses a non-empty database; `--force` destroys existing scratch data and needs `--yes` non-interactively. It is the small smoke fixture, not the rich demo.
 - `lablord demo` never overwrites an existing demo database. `serve` requires an initialized database.

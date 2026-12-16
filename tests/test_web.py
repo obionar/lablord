@@ -149,28 +149,28 @@ class Actions(WebCase):
         for headers in ({}, {"HX-Request": "true"}):
             status, response, body = self.post(path, form, headers=headers)
             self.assertEqual(status, 200)
-            self.assertIn(f'<option value="{pid}"', body)
+            choice = re.search(fr'<option value="({pid}:[a-f0-9]+)"', body)[1]
             self.assertIn("Last &lt;spare&gt; (3 in stock)", body)
             if headers:
                 self.assertEqual(response["hx-retarget"], "#repair-parts")
             else:
                 self.assertIn("Draft", body)
         self.assertIsNone(core.get_ticket(self.con, 1)["repair_report"])
-        self.post(path, dict(form, action="add-part", parts_snapshot="1", part_id=str(pid), qty="2"))
+        self.post(path, dict(form, action="add-part", parts_snapshot="1", part_id=choice, qty="2"))
         self.assertEqual(inventory.get_component(self.con, pid)["quantity"], 1)
 
     def test_removed_ticket_part_selection_survives_rejection(self):
         pid = inventory.create_component(self.con, "Temporary part")
         path = "/tickets/1"
-        self.assertIn(f'<option value="{pid}"', self.get(path)[2])
+        choice = re.search(fr'<option value="({pid}:[a-f0-9]+)"', self.get(path)[2])[1]
         inventory.delete_component(self.con, pid)
 
         for headers in ({}, {"HX-Request": "true"}):
             with self.subTest(headers=headers):
-                status, _, body = self.post(path, {"action": "add-part", "part_id": str(pid), "qty": "3",
+                status, _, body = self.post(path, {"action": "add-part", "part_id": choice, "qty": "3",
                                                      "parts_snapshot": "1"}, headers=headers)
                 self.assertEqual(status, 200)
-                self.assertIn(f'<option value="{pid}" selected>Part #{pid} is unavailable</option>', body)
+                self.assertIn(f'<option value="{choice}" selected>Part #{pid} is unavailable</option>', body)
                 self.assertRegex(body, r'name="qty"[^>]*value="3"')
 
     def test_ticket_freshness_changes_only_for_changed_sections(self):
@@ -356,7 +356,9 @@ class Actions(WebCase):
         restored.mkdir()
         with closing(sqlite3.connect(restored / db.FILENAME)) as con:
             con.executescript(backup.read_text())
-            self.assertEqual(db.store_generation(con), generation)
+            # A database-only restore must not inherit the original form identity.
+            self.assertIsNotNone(generation)
+            self.assertIsNone(db.store_generation(con))
         reopened = self.new_client(restored)
         for path, old in first.items():
             with self.subTest(path=path):
@@ -382,10 +384,10 @@ class Actions(WebCase):
         self.assertEqual((ticket["closed"], ticket["repaired"], ticket["parts_cents"]), (1, 1, 0))
         self.assertIsNone(ticket["repair_report"])
 
-        _, _, body = self.post(path, {"action": "status", "state_snapshot": "repaired,0,0", "payment": "1", "parts": "45.50"})
+        _, _, body = self.post(path, {**ticket_snapshots(self.get(path)[2]), "action": "status", "state_snapshot": "repaired,0,0", "payment": "1", "parts": "45.50"})
         self.assertIn("Save your price changes", body)
         self.assertFalse(core.get_ticket(self.con, 1)["paid"])
-        self.post(path, {"action": "status", "state_snapshot": "repaired,0,0", "pickup": "1", "payment": "1"})
+        self.post(path, {**ticket_snapshots(self.get(path)[2]), "action": "status", "state_snapshot": "repaired,0,0", "pickup": "1", "payment": "1"})
         self.post(path, {"action": "status", "state_snapshot": "repaired,1,1", "pickup": "0"})
         ticket = core.get_ticket(self.con, 1)
         self.assertEqual((ticket["closed"], ticket["repaired"], ticket["picked_up"], ticket["paid"]), (0, 0, 0, 1))

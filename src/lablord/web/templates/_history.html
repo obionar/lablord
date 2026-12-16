@@ -1,0 +1,42 @@
+{% set url = '/history/' ~ kind ~ '/' ~ rid %}
+<section class="ms-panel" aria-label="Record history">
+  <div class="ms-panel__header">
+    <h2>History · {{ kind[:-1]|capitalize }} #{{ rid }}</h2>
+    <span class="ms-muted">Private</span>
+  </div>
+  <div class="ms-panel__body">
+    <p class="ms-muted">Tracking since {{ local_time(data.started) }}</p>
+    {% if original %}
+    <details class="repair-disclosure"><summary>Original RepairFlow history · private</summary>
+      <p class="repair-import-history">{{ original }}</p>
+    </details>
+    {% endif %}
+    {% for entry in data.entries %}
+      {% if loop.changed(entry.action_id) %}
+      <div class="history-meta"><time datetime="{{ entry.occurred_at }}">{{ local_time(entry.occurred_at) }}</time>
+        <span class="ms-muted">{{ entry.source }}</span></div>
+      {% endif %}
+      <div class="history-event"><strong>{{ entry.event }}</strong>
+      {% if entry.related %}
+        · {% if entry.available %}<a href="/{{ entry.related }}/{{ entry.related_id }}" target="_blank" rel="noopener">{{ entry.related[:-1]|capitalize }} #{{ entry.related_id }}</a>
+          {% else %}{{ entry.related[:-1]|capitalize }} #{{ entry.related_id }} (removed){% endif %}
+      {% endif %}</div>
+      {% for label, old, new in fields(entry) %}
+        {% if old|length + new|length > 160 %}<details><summary>{{ label }} · compare text</summary>{% endif %}
+        <div class="history-change">
+          <strong>{{ label }}</strong>
+          <span class="history-value"><small>Before</small>{{ old }}</span>
+          <span class="history-arrow" aria-label="changed to">→</span>
+          <span class="history-value"><small>After</small>{{ new }}</span>
+        </div>
+        {% if old|length + new|length > 160 %}</details>{% endif %}
+      {% endfor %}
+    {% else %}
+      <p>No changes recorded.</p>
+    {% endfor %}
+    <div class="ms-actions">
+    {% if before %}<a href="{{ url }}" hx-get="{{ url }}" hx-target="#history-results">Newest</a>{% endif %}
+    {% if data.next %}<a href="{{ url }}?before={{ data.next }}" hx-get="{{ url }}?before={{ data.next }}" hx-target="#history-results">Older changes →</a>{% endif %}
+    </div>
+  </div>
+</section>

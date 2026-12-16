@@ -8,7 +8,9 @@ from . import db
 
 TABLES = (("locations", "id"), ("categories", "id"), ("components", "id"),
           ("customers", "id"), ("tickets", "id"), ("ticket_parts", "ticket_id, component_id"),
-          ("ticket_photos", "id"))
+          ("ticket_photos", "id"), ("record_history", "id"),
+          ("device_types", "id"), ("device_brands", "id"), ("device_models", "id"),
+          ("ticket_devices", "ticket_id"))
 
 
 def _write_atomic(path, text):
@@ -40,6 +42,11 @@ def export(con, out=None):
                 ).fetchone():
                     raise ValueError(f"cannot export SQL: {table} contains a zero byte in text")
             dump = list(con.iterdump())
+            # Even two imports of this dump must not share a form generation.
+            # Omit only the identity view; restored stores use the per-app fallback.
+            identity = con.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='store_identity'").fetchone()
+            if identity:
+                dump.remove(identity[0] + ";")
             # iterdump can emit child rows before their parent tables exist.
             dump.insert(-1, f"PRAGMA user_version={db.SCHEMA_VERSION};")
             text = "\n".join(["PRAGMA foreign_keys=OFF;", *dump, "PRAGMA foreign_keys=ON;", ""])

@@ -28,6 +28,11 @@
         document.getElementById("session-warning").hidden = false;
         return;
       }
+      const store = response.headers.get("X-Store");
+      if (store && store !== document.body.dataset.store) {
+        window.dispatchEvent(new Event("store-changed"));
+        return;
+      }
       const missing = response.status === 404;
       if (!missing && !response.ok) return;
       const latest = missing ? {} : await response.json();

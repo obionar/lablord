@@ -34,7 +34,7 @@
 </optgroup>
 {% endfor %}
 {% if selected_part and not selection.found %}
-<option value="{{ selected_part }}" selected>Part #{{ selected_part }} is unavailable</option>
+<option value="{{ selected_part }}" selected>Part #{{ selected_part.partition(':')[0] }} is unavailable</option>
 {% endif %}
 </select></div>
 <div class="ms-field"><label class="ms-label" for="qty">Quantity</label><input id="qty" name="qty" type="number" min="1" step="1" value="{{ part_qty }}"></div>

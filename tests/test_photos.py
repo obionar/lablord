@@ -55,6 +55,33 @@ class Photos(Store):
         with self.assertRaises(inventory.NotFound):
             photos.get_photo(self.con, core.create_ticket(self.con, self.cid), row["id"])
 
+    def test_duplicate_requires_intact_original(self):
+        data = self.image()
+        for stage, damaged in (("intake", data[:-1]), ("during", b"!" + data[1:]),
+                               ("final", data + b"!"), ("other", None)):
+            with self.subTest(stage=stage):
+                row = photos.add_photo(self.con, self.tid, io.BytesIO(data), stage)
+                path = photos.path_for(self.con, row)
+                path.rename(self.root / stage)
+                if damaged is not None:
+                    path.write_bytes(damaged)
+                before = self.con.total_changes
+                with self.assertRaisesRegex(inventory.ValidationError, "original"):
+                    photos.add_photo(self.con, self.tid, io.BytesIO(data), stage)
+                self.assertEqual(self.con.total_changes, before)
+                self.assertEqual(path.read_bytes() if path.exists() else None, damaged)
+                self.assertEqual(photos.get_photo(self.con, self.tid, row["id"]), row)
+
+    def test_duplicate_cannot_change_caption(self):
+        data = self.image()
+        row = photos.add_photo(self.con, self.tid, io.BytesIO(data), "final", "Ready")
+        before = self.con.total_changes
+        for caption in ("New caption", ""):
+            with self.assertRaisesRegex(inventory.ValidationError, "caption"):
+                photos.add_photo(self.con, self.tid, io.BytesIO(data), "final", caption)
+        self.assertEqual(self.con.total_changes, before)
+        self.assertEqual(photos.list_photos(self.con, self.tid), [row])
+
     def test_force_cannot_orphan_photos(self):
         row = photos.add_photo(self.con, self.tid, io.BytesIO(self.image()), "final")
         with self.assertRaises(core.RuleError):
@@ -74,6 +101,24 @@ class Photos(Store):
             core.delete_customer(self.con, self.cid, cascade=True, expected_cascade=before)
         self.assertEqual(core.get_ticket(self.con, self.tid)["customer_id"], self.cid)
 
+    def test_cli_delete_retention_warnings(self):
+        photos.add_photo(self.con, self.tid, io.BytesIO(self.image()), "intake")
+        for args in (("tickets", "delete", str(self.tid)),
+                     ("customers", "delete", str(self.cid), "--cascade")):
+            with self.subTest(args=args):
+                with patch("sys.stdin.isatty", return_value=False):
+                    prompt = self.command(*args, status=1)
+                review = self.command(*args, "--yes", status=1)
+                for text in (prompt, review):
+                    self.assertIn("photo reference", text)
+                    self.assertIn("files remain", text)
+                    self.assertIn("photos-cleanup", text)
+                    self.assertIn("backups", text)
+        unlink = self.command("customers", "delete", str(self.cid), "--yes", status=1)
+        self.assertIn("captions", unlink)
+        self.assertIn("backups", unlink)
+        self.assertNotIn("photos-cleanup", unlink)
+
     def test_cli_ticket_deletion_requires_current_photo_review(self):
         row = photos.add_photo(self.con, self.tid, io.BytesIO(self.image()), "intake")
         args = ("tickets", "delete", str(self.tid), "--yes")
@@ -81,8 +126,11 @@ class Photos(Store):
         before = self.cli_json("tickets", "show", str(self.tid))
         self.assertEqual(before["photo_count"], 1)
         photos.edit_photo(self.con, self.tid, row["id"], "intake", "changed", photos.snapshot(row))
-        self.command(*args, "--expected-photos", before["photo_snapshot"], status=1)
         current = self.cli_json("tickets", "show", str(self.tid))
+        self.command(*args, "--expected-photos", current["photo_snapshot"], status=1)
+        args += ("--expected-revision", current["delete_revision"])
+        self.command(*args, status=1)
+        self.command(*args, "--expected-photos", before["photo_snapshot"], status=1)
         self.command(*args, "--expected-photos", current["photo_snapshot"])
         self.assertEqual(self.con.execute("SELECT count(*) FROM ticket_photos").fetchone()[0], 0)
 

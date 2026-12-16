@@ -91,8 +91,10 @@ class Repairs(Seeded):
                 self.assertIn("--yes", self.command(*args, status=1))
         self.assertEqual(len(core.list_tickets(self.con)), 6)
         self.assertEqual(inventory.get_component(self.con, 1)["quantity"], 240)
-        self.command("tickets", "delete", "1", "--yes")
-        self.command("customers", "delete", "1", "--cascade", "--yes")
+        ticket = self.cli_json("tickets", "show", "1")
+        self.command("tickets", "delete", "1", "--yes", "--expected-revision", ticket["delete_revision"])
+        customer = self.cli_json("customers", "show", "1")
+        self.command("customers", "delete", "1", "--cascade", "--yes", "--expected-revision", customer["delete_revision"])
         self.assertEqual(len(core.list_tickets(self.con)), 4)
 
     def test_cascade_requires_current_snapshot(self):
@@ -150,7 +152,7 @@ class Inventory(Seeded):
         self.command("parts", "adjust", pid, "-4", status=1)
         changed = self.cli_json("parts", "show", pid)
         self.assertEqual((changed["quantity"], changed["value"]), (3, "2 kΩ"))
-        self.command("parts", "delete", pid, "--yes")
+        self.command("parts", "delete", pid, "--yes", "--expected-revision", changed["delete_revision"])
         self.command("parts", "show", pid, status=1)
 
     def test_out_of_range_numbers_are_user_errors(self):

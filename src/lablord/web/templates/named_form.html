@@ -13,7 +13,7 @@
 <section class="ms-section">
 <details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete {{ spec.noun }}…</summary>
 <form method="post" action="/{{ spec.plural }}/{{ row.id }}/delete">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 {% include "_delete_generation.html" %}
 <input type="hidden" name="delete_snapshot" value="{{ delete_snapshot }}">
 <p>Delete <strong>{{ row.name }}</strong>?</p>

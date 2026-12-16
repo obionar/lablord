@@ -26,6 +26,15 @@ class Migration(unittest.TestCase):
                 CREATE TABLE payment_quotes(id);
             """)
 
+    def test_import_history_marks_actual_import_not_fictional_past_edits(self):
+        from lablord.repairflow import convert
+        convert([self.src], self.out)
+        with closing(db.connect(self.out, create=False)) as con:
+            entries = con.execute("SELECT source, occurred_at FROM record_history WHERE kind='tickets'").fetchall()
+            self.assertTrue(entries)
+            self.assertEqual({row['source'] for row in entries}, {'import'})
+            self.assertTrue(all(not row['occurred_at'].startswith('2025-01-03') for row in entries))
+
     def test_legacy(self):
         from lablord.repairflow import convert
         convert([self.src], self.out)

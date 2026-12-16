@@ -1,4 +1,5 @@
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlparse
 from socketserver import ThreadingMixIn
@@ -8,8 +9,9 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 import bottle
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from .. import core, db, inventory, money, photos
+from .. import core, db, history, inventory, money, photos
 from . import inventory as inv
+from .devices import catalogue_page, model_page
 from .common import NotFound, Result, _capped, _int_or_none, _notice
 from .customers import (act_customer_create, act_customer_delete, act_customer_save,
                         customers_from_query, page_customer, page_customer_new, page_customers)
@@ -79,10 +81,34 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
 
     def render(name, **kw):
         kw.setdefault("active", bottle.request.path.split("/", 2)[1] or "dashboard")
-        return env.get_template(name).render(csrf=bottle.request.environ.get("lablord.csrf", ""), **kw)
+        request_env = bottle.request.environ
+        return env.get_template(name).render(csrf=request_env.get("lablord.csrf", ""),
+                                             store=request_env.get("lablord.store", ""), **kw)
 
+    @contextmanager
     def conn():
-        return closing(db.connect(data_dir, create=False))
+        with closing(db.connect(data_dir, create=False, source="web")) as c:
+            # Old databases without a generation cannot prove continuity across restarts.
+            generation = db.store_generation(c)
+            # Legacy SQL dumps copied the generation. A different file is not a restart.
+            stat = (Path(data_dir) / db.FILENAME).stat()
+            binding = f"{generation or delete_session}:{stat.st_dev}:{stat.st_ino}"
+            identity = sha256(binding.encode()).hexdigest()
+            bottle.request.environ["lablord.store"] = identity
+            bottle.response.set_header("X-Store", identity)
+            if bottle.request.method == "POST":
+                values = bottle.request.forms.getall("_store")
+                if values != [identity]:
+                    raise changed_store()
+                c.form_generation = generation
+            try:
+                yield c
+            except db.StoreChanged:
+                raise changed_store()
+
+    def changed_store():
+        return bottle.HTTPError(409, "Store changed or form is outdated. Nothing saved. "
+                                "Copy your draft and reopen the correct record.", **{"X-Store-Changed": "1"})
 
     def apply(result):
         bottle.response.status = result.status
@@ -100,6 +126,9 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
         if err:
             bottle.abort(403, err)
         operator.guard()
+        if bottle.request.path == "/session":
+            with conn():  # Include current identity; resuming must never refresh an old store binding.
+                pass
 
     @app.hook("after_request")
     def security_headers():
@@ -157,6 +186,7 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
             if post or delete:
                 form = dict(_decode(bottle.request.forms))
                 form.pop("_csrf", None)
+                form.pop("_store", None)
                 params.update(form=form, htmx=bottle.request.headers.get("HX-Request") == "true")
             try:
                 with conn() as c:
@@ -188,6 +218,22 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
         location = inv._ref(q.get("location"))
         return inv.page_part_new(c, render, "" if category == "none" else category, "" if location == "none" else location)
 
+    def record_history(c, render, kind, rid):
+        raw = query().get("before")
+        before = _int_or_none(raw)
+        if raw is not None and (before is None or before <= 0):
+            bottle.abort(400, "Invalid history cursor")
+        with db.transaction(c, immediate=False):
+            try:
+                data = history.timeline(c, kind, rid, before=before)
+            except ValueError as exc:
+                raise NotFound("No such record") from exc
+            original = core.get_ticket(c, rid)["import_history"] if kind == "tickets" and not before else None
+        template = "_history.html" if live_search("history") else "history.html"
+        return Result(body=render(template, active=kind, kind=kind, rid=rid, data=data, original=original,
+                                  before=before, fields=history.fields, local_time=history.local_time))
+
+    route("/history/<kind>/<rid:int>", record_history)
     route("/", page_dashboard)
     route("/customers/", lambda c, r: customers_from_query(c, r, query(), live_search("customers")))
     route("/customers/new", page_customer_new)
@@ -197,7 +243,10 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
     route("/customers/<cid:int>/delete", customer_delete, delete=True)
 
     route("/tickets/", lambda c, r: tickets_from_query(c, r, query(), live_search("tickets")))
-    route("/tickets/new", lambda c, r: page_ticket_new(c, r, _int_or_none(query().get("customer"))))
+    route("/devices/", lambda c, r: catalogue_page(c, r, query(), live_search("devices")))
+    route("/devices/<mid:int>", model_page)
+    route("/tickets/new", lambda c, r: page_ticket_new(c, r, _int_or_none(query().get("customer")),
+                                                      _int_or_none(query().get("device"))))
     route("/tickets/<tid:int>", ticket)
     route("/tickets/<tid:int>/version", lambda c, r, tid: ticket_version(c, tid))
     route("/tickets/new", act_ticket_create, post=True)

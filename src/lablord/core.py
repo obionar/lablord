@@ -1,6 +1,6 @@
 from hashlib import sha256
 
-from . import db, inventory, money
+from . import db, devices, inventory, money
 
 
 class RuleError(Exception):
@@ -61,10 +61,6 @@ def edit_customer(con, cid, **fields):
     con.execute(f"UPDATE customers SET {clause} WHERE id=?", (*sets.values(), cid))
 
 
-def _cascade_tickets(con, cid):
-    return con.execute("SELECT id, closed FROM tickets WHERE customer_id=? ORDER BY id", (cid,)).fetchall()
-
-
 def photo_scope(rows):
     values = sorted((p["ticket_id"], p["id"], p["storage_key"], p["stage"], p["caption"]) for p in rows)
     return len(values), sha256(repr(values).encode()).hexdigest() if values else ""
@@ -74,26 +70,66 @@ def ticket_photo_scope(con, tid):
     return photo_scope(con.execute("SELECT * FROM ticket_photos WHERE ticket_id=?", (tid,)))
 
 
-def customer_delete_scope(con, cid, tickets=None):
-    if tickets is None:
-        tickets = _cascade_tickets(con, cid)
-    values = sorted((t["id"], t["closed"]) for t in tickets)
-    count, photos = photo_scope(con.execute(
-        "SELECT p.* FROM ticket_photos p JOIN tickets t ON t.id=p.ticket_id WHERE t.customer_id=?", (cid,)))
-    return len(values), sha256(repr((cid, values, photos)).encode()).hexdigest(), count
+def _repair_delete_scope(con, *, cid=None, tid=None):
+    """Fingerprint the complete scope, never a capped list or a timestamp alone.
+
+    Callers hold one read snapshot or the delete's write lock. History heads
+    also catch changes reversed within the same second. Hash the rows too:
+    external SQL and older stores need not have recorded history.
+    """
+    if tid is None:
+        where, params = "t.customer_id=?", (cid,)
+        customer = tuple(get_customer(con, cid))
+        customer_head = con.execute(
+            "SELECT max(id) FROM record_history WHERE kind='customers' AND record_id=?", (cid,)).fetchone()[0]
+    else:
+        where, params = "t.id=?", (tid,)
+        cid = get_ticket(con, tid)["customer_id"]
+        customer = tuple(get_customer(con, cid)) if cid is not None else None
+        customer_head = None  # Another intake also logs against the customer, not this repair.
+    digest = sha256(repr((db.store_generation(con), tid, customer, customer_head)).encode())
+    tickets = []
+    for row in con.execute(
+            "SELECT t.*, d.model_id, (SELECT max(id) FROM record_history WHERE kind='tickets' AND record_id=t.id) "
+            "FROM tickets t LEFT JOIN ticket_devices d ON d.ticket_id=t.id "
+            f"WHERE {where} ORDER BY t.id", params):
+        digest.update(repr(tuple(row)).encode())
+        tickets.append({"id": row["id"], "closed": row["closed"]})
+    for row in con.execute(
+            "SELECT tp.*, c.*, (SELECT max(id) FROM record_history WHERE kind='parts' AND record_id=c.id) "
+            "FROM tickets t JOIN ticket_parts tp ON tp.ticket_id=t.id JOIN components c ON c.id=tp.component_id "
+            f"WHERE {where} ORDER BY t.id, c.id", params):
+        digest.update(repr(tuple(row)).encode())
+    photo_count = 0
+    for row in con.execute(
+            "SELECT p.* FROM tickets t JOIN ticket_photos p ON p.ticket_id=t.id "
+            f"WHERE {where} ORDER BY p.id", params):
+        digest.update(repr(tuple(row)).encode())
+        photo_count += 1
+    return tickets, digest.hexdigest(), photo_count
 
 
-def customer_cascade_scope(con, cid, tickets=None):
-    return customer_delete_scope(con, cid, tickets)[:2]
+def ticket_delete_revision(con, tid):
+    with db.transaction(con, immediate=False):
+        return _repair_delete_scope(con, tid=tid)[1]
+
+
+def customer_delete_scope(con, cid):
+    with db.transaction(con, immediate=False):
+        tickets, revision, count = _repair_delete_scope(con, cid=cid)
+        return len(tickets), revision, count
+
+
+def customer_cascade_scope(con, cid):
+    return customer_delete_scope(con, cid)[:2]
 
 
 @db.atomic
 def delete_customer(con, cid, cascade=False, *, expected_cascade=None):
-    get_customer(con, cid)
-    tickets = _cascade_tickets(con, cid)
-    _, snapshot, count = customer_delete_scope(con, cid, tickets)
+    tickets, snapshot, count = _repair_delete_scope(con, cid=cid)
     if (expected_cascade is not None or count) and expected_cascade != snapshot:
-        raise RuleError("The repair list changed since confirmation. Review repairs and photos before deleting.")
+        raise RuleError("The customer or repair list changed since confirmation. "
+                        "Review customer details, repairs, parts and photos before deleting.")
     if cascade:
         for t in tickets:
             _restore_parts_if_open(con, t)
@@ -109,12 +145,13 @@ def create_ticket(con, customer_id, **fields):
         "VALUES (?,?,?,?,?,?,?,?)",
         (customer_id, *(fields.get(k) for k in TICKET_FIELDS)),
     )
+    devices.link(con, cur.lastrowid, (fields.get(k) for k in devices.FIELDS))
     return cur.lastrowid
 
 
 @db.atomic
 def edit_ticket(con, tid, *, approve_report=False, **fields):
-    get_ticket(con, tid)
+    ticket = get_ticket(con, tid)
     sets = {k: fields[k] for k in TICKET_FIELDS if k in fields}
     if approve_report and "repair_report" in sets:
         sets["report_needs_review"] = 0
@@ -124,6 +161,8 @@ def edit_ticket(con, tid, *, approve_report=False, **fields):
     con.execute(
         f"UPDATE tickets SET {clause}, updated_at=datetime('now') WHERE id=?", (*sets.values(), tid)
     )
+    if any(k in sets for k in devices.FIELDS):
+        devices.link(con, tid, (sets.get(k, ticket[k]) for k in devices.FIELDS))
 
 
 @db.atomic
@@ -179,12 +218,14 @@ def update_prices(con, tid, parts_cents, repair_cents, diagnosis_cents=None):
 
 
 @db.atomic
-def delete_ticket(con, tid, *, expected_closed=None, expected_photos=""):
+def delete_ticket(con, tid, *, expected_closed=None, expected_photos="", expected_revision=None):
     t = get_ticket(con, tid)
     if expected_closed is not None and t["closed"] != expected_closed:
         raise RuleError("Repair status changed since confirmation. Review the current repair before deleting.")
     if ticket_photo_scope(con, tid)[1] != expected_photos:
         raise RuleError("Repair photos changed since confirmation. Review photos before deleting.")
+    if expected_revision is not None and expected_revision != ticket_delete_revision(con, tid):
+        raise RuleError("Repair or linked records changed since confirmation. Review the current repair before deleting.")
     _restore_parts_if_open(con, t)
     con.execute("DELETE FROM tickets WHERE id=?", (tid,))
 
@@ -193,7 +234,7 @@ def _restore_parts_if_open(con, t):
     """Open ticket = work never finished: its parts go back to stock. Caller owns the transaction."""
     if not t["closed"]:
         for row in con.execute("SELECT component_id, quantity FROM ticket_parts WHERE ticket_id=?", (t["id"],)).fetchall():
-            inventory._move_stock(con, row["component_id"], row["quantity"])
+            inventory._move_stock(con, row["component_id"], row["quantity"], ticket=t["id"], event="Restocked on deletion")
 
 
 # --- ticket parts ----------------------------------------------------------
@@ -227,15 +268,26 @@ def _ticket_part_qty(con, tid, pid, expected_qty):
     return qty
 
 
+def part_choice(pid, name, value, package):
+    """Version the actual item being selected, independently of stock movement."""
+    from json import dumps
+    digest = sha256(dumps([pid, name, value, package]).encode()).hexdigest()
+    return f"{pid}:{digest}"
+
+
 @db.atomic
-def add_ticket_part(con, tid, pid, qty=1, *, expected_qty=None):
+def add_ticket_part(con, tid, pid, qty=1, *, expected_qty=None, expected_choice=None):
     old = _ticket_part_qty(con, tid, pid, expected_qty)
     qty = inventory._quantity(qty)
     if qty == 0:
         raise inventory.ValidationError("Quantity must be at least 1.", "quantity")
     if old + qty > inventory.MAX_QUANTITY:
         raise inventory.ValidationError(f"Quantity cannot exceed {inventory.MAX_QUANTITY}.", "quantity")
-    inventory._move_stock(con, pid, -qty)
+    if expected_choice is not None:
+        part = inventory.get_component(con, pid)
+        if expected_choice != part_choice(pid, part["name"], part["value"], part["package"]):
+            raise RuleError("Part changed. Select the current part again before adding it.")
+    inventory._move_stock(con, pid, -qty, ticket=tid, event="Used on ticket")
     con.execute(
         "INSERT INTO ticket_parts (ticket_id, component_id, quantity) VALUES (?,?,?) "
         "ON CONFLICT(ticket_id, component_id) DO UPDATE SET quantity=quantity+excluded.quantity",
@@ -249,7 +301,7 @@ def remove_ticket_part(con, tid, pid, *, expected_qty=None):
     old = _ticket_part_qty(con, tid, pid, expected_qty)
     if not old:
         raise inventory.NotFound(f"part {pid} on ticket {tid}")
-    inventory._move_stock(con, pid, old)
+    inventory._move_stock(con, pid, old, ticket=tid, event="Returned from ticket")
     con.execute("DELETE FROM ticket_parts WHERE ticket_id=? AND component_id=?", (tid, pid))
     con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
 
@@ -263,7 +315,7 @@ def set_ticket_part_qty(con, tid, pid, qty, *, expected_qty=None):
     if qty == 0:
         raise inventory.ValidationError("Quantity must be at least 1; use remove to delete the line.", "quantity")
     if qty != old:
-        inventory._move_stock(con, pid, old - qty)
+        inventory._move_stock(con, pid, old - qty, ticket=tid, event="Usage corrected")
         con.execute("UPDATE ticket_parts SET quantity=? WHERE ticket_id=? AND component_id=?", (qty, tid, pid))
         con.execute("UPDATE tickets SET updated_at=datetime('now') WHERE id=?", (tid,))
 
@@ -283,7 +335,7 @@ def list_customers(con, search=None, limit=None):
     return con.execute(sql, params).fetchall()
 
 
-def list_tickets(con, search=None, status=None, picked_up=None, paid=None, customer_id=None, limit=None):
+def list_tickets(con, search=None, status=None, picked_up=None, paid=None, customer_id=None, limit=None, model_id=None):
     if status and status not in ("open", "closed", "waiting", "overdue"):
         status = None
     sql = (
@@ -325,6 +377,9 @@ def list_tickets(con, search=None, status=None, picked_up=None, paid=None, custo
     if paid is not None:
         sql += " AND t.paid=?"
         params.append(paid)
+    if model_id is not None:
+        sql += " AND t.id IN (SELECT ticket_id FROM ticket_devices WHERE model_id=?)"
+        params.append(model_id)
     if customer_id is not None:
         sql += " AND t.customer_id=?"
         params.append(customer_id)

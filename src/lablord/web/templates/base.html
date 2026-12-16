@@ -10,10 +10,13 @@
 <script src="/static/app.js" defer></script>
 <script src="/static/htmx.min.js" defer></script>
 </head>
-<body class="workspace">
+<body class="workspace" data-store="{{ store }}">
 <a class="ms-skip" href="#main">Skip to content</a>
 {% include "_sidebar.html" %}
 <main id="main" class="ms-main" tabindex="-1">
+<div id="store-warning" class="ms-wrap" hidden role="alert">
+Store changed. This draft cannot be saved here. Copy your notes, then reopen and verify the correct record.
+</div>
 <div id="session-warning" class="ms-wrap" hidden role="alert">
 Session ended or form expired. Your changes were not saved.
 <a href="/login" target="_blank" rel="noopener">Sign in in a new tab</a>, then

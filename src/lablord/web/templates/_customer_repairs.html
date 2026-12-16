@@ -10,15 +10,19 @@
 {% include "_tickets_table.html" %}
 </section>
 <section class="ms-section">
+{% if errors or (cascade_notice and edit_snapshot is not defined) %}
+<p>Copy any drafts, then <a class="ms-underline" href="/customers/{{ customer.id }}">reload the customer</a> before deleting.</p>
+{% else %}
 <details class="ms-disclosure"><summary class="ms-button ms-button--danger ms-button--small">Delete customer…</summary>
 <form method="post" action="/customers/{{ customer.id }}/delete" hx-post="/customers/{{ customer.id }}/delete" hx-target="#customer-repair-management" hx-swap="outerHTML">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 {% include "_delete_generation.html" %}
 <input type="hidden" name="cascade_snapshot" value="{{ cascade_snapshot }}">
-<p>Delete <strong>{{ customer.name }}</strong>? By default, repairs are kept without the customer link.</p>
-{% if photo_count %}<p role="alert">Review {{ photo_count }} photo(s) before deleting. Images and captions may still identify the customer. Deleting their repairs also removes the photos.</p>{% endif %}
+<p>Delete <strong>{{ customer.name }}</strong>? By default, repairs and their history are kept without the customer link. Existing backups and exports are not changed.</p>
+{% if photo_count %}<p role="alert">Review {{ photo_count }} photo(s) before deleting. Photos and captions stay with retained repairs and may still identify the customer. Deleting repairs removes photo references, but files remain on disk until <code>photos-cleanup</code>. Verify backups before cleanup.</p>{% endif %}
 <div class="ms-check"><label><input type="checkbox" name="cascade" value="1"> Also delete their repairs ({{ cascade_count }}, {% if truncated %}including repairs not shown{% else %}all shown above{% endif %})</label></div>
 <button class="ms-button ms-button--danger" type="submit">Confirm delete</button>
 </form></details>
+{% endif %}
 </section>
 </div>

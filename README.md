@@ -49,7 +49,7 @@ lablord [--data-dir PATH] COMMAND
   customers add    --name N [--company --phone --mail --location --notes] [--json]
   customers show   ID [--json]
   customers edit   ID [--name --company --phone --mail --location --notes]
-  customers delete ID [--cascade [--expected-cascade SNAPSHOT]] [--yes]
+  customers delete ID [--cascade] [--expected-revision REV --yes]
   tickets   list   [--search Q] [--status open|waiting|overdue|closed] [--picked-up | --awaiting-pickup] [--unpaid] [--customer ID] [--json]
   tickets   new    --customer ID [--device-type --brand --model --serial --issue --diagnosis-report] [--json]
   tickets   show   ID [--json]
@@ -59,16 +59,19 @@ lablord [--data-dir PATH] COMMAND
   tickets   parts  add TID --part ID [--qty N]
   tickets   parts  set-qty TID --part ID --qty N [--expected-qty OLD]
   tickets   parts  remove TID --part ID
-  tickets   delete ID [--yes]
+  tickets   delete ID [--expected-revision REV --yes] [--expected-photos SNAPSHOT]
   parts     list   [--search Q] [--category C] [--location L] [--stock in|out] [--limit N] [--json]
   parts     add    --name N [--category --location --qty --value --package --notes --datasheet]
   parts     show   ID [--json]
   parts     edit   ID [--name --category --location --value --package --notes --datasheet]
   parts     adjust ID DELTA
-  parts     delete ID [--yes]
+  parts     delete ID [--expected-revision REV --yes]
   categories list|add|show|edit|delete   (add: --name N [--notes]; delete: [--yes])
   locations  list|add|show|edit|delete   (same shape as categories)
   stats     [--json]
+  devices   list [--search TEXT] [--json]
+  devices   show ID [--json]
+  history   {customers,tickets,parts} ID [--before EVENT_ID] [--json]
   backup    NEW_DIRECTORY     # database, checksums and original photos
   restore   BACKUP_DIRECTORY --to NEW_DIRECTORY
   photos-cleanup [--yes]      # remove unreferenced files after reviewing backup
@@ -83,11 +86,19 @@ lablord [--data-dir PATH] COMMAND
   service   status [--scope user|system] [--json]
 ```
 
-Exit codes: 0 ok, 1 error (stderr), 2 usage. `--json` gives machine-readable output for scripts and agents. `--category`/`--location` accept an unambiguous ID or name, explicit `id:ID` / `name:NAME`, or `none`. Use the explicit form if a name looks like an ID (or is literally `none`). Every destructive delete asks for confirmation; scripts and agents must pass `--yes`. `init --force` also requires `--yes` in non-interactive use.
+Exit codes: 0 ok, 1 error (stderr), 2 usage. `--json` gives machine-readable output for scripts and agents. `--category`/`--location` accept an unambiguous ID or name, explicit `id:ID` / `name:NAME`, or `none`. Use the explicit form if a name looks like an ID (or is literally `none`). Interactive deletes ask for confirmation. **Script change:** Before deleting a customer, ticket or part with `--yes`, run the corresponding `show ID --json`, review that record and affected work, and pass `--expected-revision` with its `delete_revision`. A new edit, linked repair, photo change or stock movement affecting that confirmation can invalidate it. If refused, review again; never fetch and retry automatically. `init --force` also requires `--yes` in non-interactive use.
 
 For agent intake, install `skills/lablord/` into your Hermes profile's skills directory. The agent CLI and web UI use the same app-relative `data/` directory by default. If you choose a different store, point both at it with `--data-dir`. `customers add --json` and `tickets new --json` return `{"id": ...}`; follow with `show --json` to verify the new record. `tickets list --awaiting-pickup` matches the web UI's closed, not-picked-up view.
 
 For code changes and container troubleshooting, also install `skills/lablord-dev/`. Keep operations and development separate: do not run fixtures or smoke tests against the shop directory.
+
+## Devices
+
+Use **Devices** to search the catalogue by type, brand or model. Open a row to see the repairs for that model. **New repair** on a model page fills in the three device fields, not the customer or serial. **View model repairs** on a saved repair links back to the catalogue.
+
+At intake or when editing a repair, open any dropdown to browse or type to narrow the results. Type filters brand; type and brand filter model. You can also start in Model and choose a full path. Use the arrow keys and Enter to choose, Escape to close, or leave your own text in the field. New entries are written only when you save the repair details. Without JavaScript the inputs still accept free text, and Devices still supports search and starting a repair.
+
+A model is a type/brand/model combination, not a physical unit. Case and repeated spaces do not create duplicate paths. Incomplete paths remain distinct. The catalogue keeps previously used entries even when their last repair is moved or deleted. Changing a ticket does not rename a shared model. Serials remain on the individual repair and are never used to merge customers or visits.
 
 ## State rules (enforced in the core, shared by every interface)
 
@@ -102,7 +113,7 @@ Repairs:
 - Prices lock only while closed AND paid. Reopen to edit a price; any price edit clears paid→no.
 - `total = diagnosis + parts + labour` is derived, never stored or writable. Prices are integer cents (no float).
 - A ticket requires a customer at creation. Deleting a customer retains repairs and attached photos by default (`customer_id` NULL); `--cascade` deletes their tickets too.
-- Cascade deletion stops if the linked repair set or its open/closed state changes after confirmation. Agents should read `cascade_snapshot` from `customers show ID --json`, confirm that scope, and pass it as `--expected-cascade` on the delete command.
+- Both unlinking and cascading check the customer and linked work under the write lock. `--expected-cascade` with `cascade_snapshot` is accepted as an alias for the customer revision.
 
 Parts in tickets (quantity consumption, no ledger):
 
@@ -124,13 +135,13 @@ Definitions: pending repairs = open tickets; pending payments = picked-up + unpa
 
 ## Data model
 
-One SQLite file (`lablord.db`) per data dir, seven tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket) and `ticket_photos` (metadata and storage keys). Schema version tracked via `PRAGMA user_version` (v6; stop older writers and back up before first use, including CLI reads, because opening an older store migrates it automatically); foreign keys enforced per connection.
+One SQLite file (`lablord.db`) per data dir, twelve tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket), `ticket_photos` (metadata and storage keys), `record_history` (field changes), `device_types`, `device_brands`, `device_models` and `ticket_devices` (one optional model link per repair). The v8 upgrade indexes existing device text without rewriting tickets or inferring units. Schema version tracked via `PRAGMA user_version` (v8; stop older writers and back up before first use, including CLI reads, because opening an older store migrates it automatically); foreign keys enforced per connection.
 
 The v4 migration prevents IDs from being reused going forward. It cannot recover IDs already deleted before migration, so close old tabs and discard old record links before upgrading.
 
 ## Demo / dev sandbox
 
-`demo/` is a gitignored sandbox for demonstration, development, and manual testing, separate from the live `data/` store. `lablord init --demo` loads `src/lablord/fixtures/demo.json`: 65 synthetic customers, 183 tickets across six months, 57 parts, and stock levels that reflect parts used in repairs. The six-month ticket history ends yesterday (UTC) each time you initialize it.
+`demo/` is a gitignored sandbox for demonstration, development, and manual testing, separate from the live `data/` store. `lablord init --demo` loads `src/lablord/fixtures/demo.json`: 65 synthetic customers, 183 tickets across six months, 57 parts, and stock levels that reflect parts used in repairs. Demo and seed stores also include sample catalogue entries with no repairs. The six-month ticket history ends yesterday (UTC) each time you initialize it.
 
 `lablord demo` initializes that database only when it is missing, prints a short introduction and URL, opens the browser, and serves until Ctrl+C. Existing stores must have the `demo_fixture` marker created by `init --demo`, even in the default `demo/` directory. If an older demo lacks the marker, use a fresh directory. To reset an existing demo, stop any server using it first:
 
@@ -144,7 +155,17 @@ For an isolated copy, run `bin/lablord --data-dir /path/to/scratch init --demo`.
 
 Pillow, with JPEG, PNG and WebP support, is installed into `.venv` by `sh bin/setup-venv`. The regular repair CLI does not import Pillow; photo operations do. Use Create & add photos to save a new repair first or open Photos on an existing ticket. Check the repair and device before selecting Intake, During repair, Final or Other. Photos are optional even on closed or paid tickets. Use synthetic images in tests. Originals retain metadata, possibly GPS and serial numbers. Keep originals, thumbnails, previews, captions and backups private. Photos are not printed on customer summaries. Convert unsupported formats such as HEIC before upload.
 
-Removing a customer link does not erase identifying photos. Before `--yes`, check `photo_count` and the linked repairs. For tickets with photos pass `--expected-photos` from `tickets show ID --json` (`photo_snapshot`). For a customer with photos use `--expected-cascade` from `customers show ID --json` (`cascade_snapshot`), even when retaining repairs. If anything changes, review again. Deleting a repair removes its photo references. After verifying backups, run `lablord photos-cleanup` during maintenance to remove orphaned files. Never clean up a partially restored store. Reset/reseed is refused while photos are attached or files remain in photo storage. Use a fresh directory if in doubt. Backups keep deleted photos until rotated under your retention policy.
+A duplicate upload checks the saved original before reporting success and does not replace a caption. If the original is missing or damaged, recover it from a verified backup.
+
+Removing a customer link does not erase identifying photos. Before `--yes`, check `photo_count` and the linked repairs. For tickets with photos pass `--expected-photos` from `tickets show ID --json` (`photo_snapshot`). For a customer, confirm the revision even when retaining repairs. If anything changes, review again. Deleting a repair removes its photo references. After verifying backups, run `lablord photos-cleanup` during maintenance to remove orphaned files. Never clean up a partially restored store. Reset/reseed is refused while photos are attached or files remain in photo storage. Use a fresh directory if in doubt. Backups keep deleted photos until rotated under your retention policy.
+
+## Private record history
+
+Open **History** on a saved customer, repair ticket or inventory part to see the newest changes first. The panel starts collapsed and scrolls independently; **Collapse History** closes it. Phones stack Before and After vertically. Changes made together share a timestamp heading. A stock entry shows the movement and links to the repair that used or returned the part. Without JavaScript, the disclosure offers a separate read-only page. Original RepairFlow notes are under the ticket’s History, not in the printable report.
+
+Use `bin/lablord history tickets 12` or `bin/lablord history parts 3 --json` for the same record changes. Use `--before` with the returned `next` event ID for older entries. Times are stored in UTC and displayed in the server’s local time zone. The source identifies the interface, not a person. Older shops start recording at upgrade; the app cannot recreate previous edits. LabLord records changes through its own connections, not external SQL edits. This is not a tamper-proof ledger.
+
+**Privacy:** History includes old phone numbers, notes, reports and charges. Protect the database, backups and exports accordingly. Deleting a customer or ticket redacts personal field values in that record’s history, not surviving related records or earlier backups. Stock movements, status facts and references can remain. A deleted record can no longer be opened in History. Use a fresh directory for synthetic data; do not use reseeding as a privacy wipe.
 
 ## Backup
 
@@ -157,7 +178,7 @@ bin/lablord restore /private/backup-001 --to /private/restore-check
 bin/lablord --data-dir /private/restore-check stats
 ```
 
-This captures the database and referenced originals together. Restore verifies the files and rebuilds previews. The operator credential is intentionally not included; configure access separately. Inspect the restored tickets and their photos before switching stores. Keep another protected copy off the device.
+This captures the database and referenced originals together. Both backup and restore check the required schema, relationships and sample reads. Restore verifies the files, rebuilds previews and assigns the restored store a new identity. Treat a backup as an archive: never use it as `--data-dir`, even for inspection. Restore to a new directory first. If initialization reports leftover SQLite journal, WAL or SHM files, preserve the entire directory for recovery; do not delete the sidecar files or force a reset. The operator credential is intentionally not included; configure access separately. Inspect the restored tickets and their photos before switching stores. Keep another protected copy off the device.
 
 SQL and JSON exports include metadata but **not image bytes**. They are not a full backup. Use `lablord export --out backup.sql` for a database-only dump; choose a new output filename each time. Export never overwrites an existing file. SQL export refuses text containing a zero byte, which SQLite's dump would truncate. The JSON export is for inspection. Restore into a fresh data dir, then verify the database (`integrity_check` should print `ok`; `foreign_key_check` should print nothing):
 
@@ -168,7 +189,7 @@ sqlite3 -bail /path/to/restore/lablord.db < backup.sql
 sqlite3 /path/to/restore/lablord.db 'PRAGMA integrity_check; PRAGMA foreign_key_check;'
 ```
 
-Stop LabLord before switching to a restored store or copying `lablord.db`. Copying a live database mid-write can tear. Reopen old tabs before editing records in the restored store.
+Stop LabLord before switching to a restored store or copying `lablord.db`. Copying a live database mid-write can tear. SQL dumps omit the old form identity. On SQL-restored stores without a persistent identity, forms expire on every server restart. Copy pending notes before closing old tabs, open a fresh page and verify the customer and device before editing a restored record.
 
 ## Browser access and upgrades
 
@@ -176,7 +197,7 @@ Save open drafts and back up the shop before an upgrade. Stage a complete releas
 
 Use a unique passphrase of at least 15 characters. The accepted range is 6–256 characters; short passwords are much easier to guess if the credential file is copied. The owner-only `.operator` file contains the username and salted scrypt hash, not the password. Keep the data directory private. SQL and JSON exports omit credentials; provision a new operator on a fresh restore. A full directory backup contains credentials and must be protected. Run `bin/lablord auth passwd` locally to reset the password. Login hashing needs about 128 MiB of available memory. Five consecutive failures trigger a 30-second cooldown.
 
-Use the user menu to view the profile or log out. There is no idle or absolute timeout. Lock the workstation when unattended. Browser session cookies, logout, server restart, credential replacement and the 64-session limit determine when sign-in is needed. After an interrupted edit, use the sign-in link in a new tab, resume, review and explicitly save again. With JavaScript off, copy pending edits before leaving a form or restarting. No writes are automatically replayed.
+Use the user menu to view the profile or log out. There is no idle or absolute timeout. Lock the workstation when unattended. Browser session cookies, logout, server restart, credential replacement and the 64-session limit determine when sign-in is needed. After an interrupted edit in the same store, use the sign-in link in a new tab, resume, review and explicitly save again. A restored or reset store rejects previous forms, even if a repair number matches. Copy any notes before reopening and verify the customer and device before re-entering them. With JavaScript off, copy pending edits before leaving a form or restarting. No writes are automatically replayed.
 
 Keep the default loopback or private socket with an SSH tunnel. Sign-in does not encrypt HTTP. Do not expose this service directly on a LAN or the internet. A separate HTTPS deployment requires an explicit origin and proxy review. To roll back, stop the service, preserve the current store and credentials, restore the previous source and keep the older unauthenticated app isolated.
 
@@ -188,7 +209,7 @@ bin/lablord demo   # http://127.0.0.1:18743
 
 Server-rendered pages (dashboard, customers, tickets, parts, categories, locations) with htmx live search and inline updates; every form also works without JavaScript. The ticket page separates repair details, status/payments, and repair report/parts-used into sharp panels; part actions preserve drafts elsewhere and a print summary uses saved values only. The web layer is a thin adapter over the same core rules as the CLI. Binds 127.0.0.1 only; Host + Origin/CSRF guards; framing headers on every response; UTF-8 form handling; no telemetry.
 
-Start a repair from the dashboard or a customer record. Search the repair list by ticket number (`#123`), customer, device, or serial, or use the Open, Awaiting pickup, and Picked up unpaid views. On a ticket, use the status, payment, and pickup dropdowns to record the handoff. With more than 200 parts in inventory, select **Choose a part…** to load the picker on demand. Save prices, repair details, and the repair report separately. If another window or the CLI changed that section while you were editing, the app leaves your draft on the page without overwriting the saved record. Copy the draft before reloading and reconcile it with the saved values. The print summary uses saved values only.
+Start a repair from the dashboard or a customer record. Search the repair list by ticket number (`#123`), customer, device, or serial, or use the Open, Awaiting pickup, and Picked up unpaid views. On a ticket, use the status, payment, and pickup dropdowns to record the handoff. With more than 200 parts in inventory, select **Choose a part…** to load the picker on demand. Save prices, repair details, and the repair report separately. If another window or the CLI changed that section while you were editing, the app leaves your draft on the page without overwriting the saved record. Copy the draft before reloading and reconcile it with the saved values. The print summary uses saved values only. If charges change before payment or pickup, review the new prices before continuing, including when reversing pickup. Locked fields and their total show saved charges; rejected draft amounts are labelled separately. If a selected part changes name, value or package, reselect it before use.
 
 Customer, part, category, and location edit forms also keep your draft and refuse to overwrite newer edits. Stock movements alone do not block a part details save.
 
@@ -248,7 +269,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" .venv/bin/python -m unittest dis
 .venv/bin/python tests/workflow_smoke.py
 ```
 
-Tests use fresh temp databases, never the shop directory. The workflow smoke test starts a scratch web server and verifies writes made through the CLI. `tests/browser_check.py` is optional and needs `sh bin/setup-venv --dev` plus a Chromium/Chrome executable (`CHROME=...` or on `PATH`); run it with `.venv/bin/python tests/browser_check.py`. See `AGENTS.md` for constraints and `skills/lablord/SKILL.md` for the agent operating guide.
+Tests use fresh temp databases, never the shop directory. The workflow smoke test starts a scratch web server and verifies writes made through the CLI. `tests/browser_check.py` is optional and needs `sh bin/setup-venv --dev` plus a Chromium/Chrome executable (`CHROME=...` or on `PATH`); run it with `.venv/bin/python tests/browser_check.py`. Run `PYTHONPATH=src .venv/bin/python tests/browser_restore.py` for an isolated same-origin restart and restore test. See `AGENTS.md` for constraints and `skills/lablord/SKILL.md` for the agent operating guide.
 
 ## RepairFlow conversion (offline)
 

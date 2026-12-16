@@ -1,10 +1,16 @@
 <div id="repair-footer" class="ms-actions repair-footer" {% if refresh %}hx-swap-oob="true"{% endif %}>
 <a href="{{ back }}">← Back to repairs</a>
+{% if not delete_snapshot %}
+<p>Copy any drafts, then <a class="ms-underline" href="/tickets/{{ ticket.id }}">reload the repair</a> before deleting.</p>
+{% else %}
 <details class="repair-disclosure"><summary>Delete repair…</summary>
 <form id="delete-repair" method="post" action="/tickets/{{ ticket.id }}/delete">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 <input type="hidden" name="expected_closed" value="{{ 1 if ticket.closed else 0 }}">
 {% include "_delete_generation.html" %}
-<p>Delete repair #{{ ticket.id }}? {% if ticket.closed %}Parts used stay consumed.{% else %}Parts used return to stock.{% endif %} This also removes the photos listed in the Photos panel. This cannot be undone.</p>
+<input type="hidden" name="delete_snapshot" value="{{ delete_snapshot }}">
+<p>Delete repair #{{ ticket.id }}? {% if ticket.closed %}Parts used stay consumed.{% else %}Parts used return to stock.{% endif %} This cannot be undone.</p>
+<p>Deleting a repair removes its photo references. The files remain on disk until <code>photos-cleanup</code>. Verify backups before cleanup. Stock and status history, existing backups and exports remain.</p>
 <button class="ms-button ms-button--danger" type="submit">Confirm delete</button></form></details>
+{% endif %}
 </div>

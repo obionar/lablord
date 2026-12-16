@@ -68,10 +68,13 @@ class Client:
         if status != 303:
             raise AssertionError(f"Fixture login failed: HTTP {status}")
         self.cookie = headers["set-cookie"].split(";")[0]
-        self.csrf = self.get("/session")[2]
+        _, session, self.csrf = self.get("/session")
+        self.store = session["x-store"]
 
     def request(self, method, path, data=None, headers=None, host="127.0.0.1:8001", raw_body=None):
         path, _, qs = path.partition("?")
+        if method == "POST" and hasattr(self, "store") and path not in ("/login", "/logout"):
+            data = {"_store": self.store, **(data or {})}
         body = raw_body if raw_body is not None else urlencode(data or {}).encode()
         env = {
             "REQUEST_METHOD": method, "PATH_INFO": path, "QUERY_STRING": qs,

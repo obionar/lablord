@@ -29,7 +29,7 @@ def _customer_repairs(con, cid):
     with db.transaction(con, immediate=False):
         customer = _customer(con, cid)
         tickets, truncated = _capped(core.list_tickets(con, customer_id=cid, limit=501))
-        cascade_count, cascade_snapshot, photo_count = core.customer_delete_scope(con, cid, None if truncated else tickets)
+        cascade_count, cascade_snapshot, photo_count = core.customer_delete_scope(con, cid)
     return dict(customer=customer, tickets=tickets, truncated=truncated,
                 cascade_count=cascade_count, cascade_snapshot=cascade_snapshot, photo_count=photo_count,
                 delete_store=db.store_generation(con))
@@ -77,7 +77,7 @@ def act_customer_save(con, render, cid, form, htmx):
     return Result(200, render("customer_form.html", notice=notice, **kw, **_customer_repairs(con, cid)))
 
 
-def act_customer_delete(con, render, cid, cascade, htmx, expected_cascade=None):
+def act_customer_delete(con, render, cid, cascade, htmx, expected_cascade=""):
     _customer(con, cid)
     try:
         core.delete_customer(con, cid, cascade=cascade, expected_cascade=expected_cascade)

@@ -3,7 +3,7 @@ import sqlite3
 from hashlib import sha256
 from urllib.parse import urlparse
 
-from . import db
+from . import db, history
 
 MAX_NAME = 200
 MAX_TEXT = 200
@@ -237,7 +237,7 @@ def update_component(con, cid, **changes):
     con.execute(f"UPDATE components SET {', '.join(sets)} WHERE id=?", params)
 
 
-def _move_stock(con, cid, delta):
+def _move_stock(con, cid, delta, *, ticket=None, event="Stock adjustment"):
     """Atomic conditional stock movement; the caller owns the transaction."""
     if not _valid_id(cid):
         raise NotFound(f"part {cid}")
@@ -249,11 +249,12 @@ def _move_stock(con, cid, delta):
         raise ValidationError("Adjustment must not be zero.", "delta")
     if abs(delta) > MAX_QUANTITY:
         raise ValidationError(f"Adjustment cannot exceed {MAX_QUANTITY}.", "delta")
-    row = con.execute(
-        "UPDATE components SET quantity=quantity+?, updated_at=datetime('now') "
-        "WHERE id=? AND quantity+? BETWEEN 0 AND ? RETURNING quantity",
-        (delta, cid, delta, MAX_QUANTITY),
-    ).fetchone()
+    with history.movement(ticket, event):
+        row = con.execute(
+            "UPDATE components SET quantity=quantity+?, updated_at=datetime('now') "
+            "WHERE id=? AND quantity+? BETWEEN 0 AND ? RETURNING quantity",
+            (delta, cid, delta, MAX_QUANTITY),
+        ).fetchone()
     if row is not None:
         return row[0]
     row = con.execute("SELECT quantity FROM components WHERE id=?", (cid,)).fetchone()
@@ -269,13 +270,26 @@ def adjust_quantity(con, cid, delta):
     return _move_stock(con, cid, delta)
 
 
+def component_delete_scope(con, cid):
+    with db.transaction(con, immediate=False):
+        part = get_component(con, cid)
+        head = con.execute(
+            "SELECT max(id) FROM record_history WHERE kind='parts' AND record_id=?", (cid,)).fetchone()[0]
+        links = tuple(tuple(row) for row in con.execute(
+            "SELECT ticket_id, quantity FROM ticket_parts WHERE component_id=? ORDER BY ticket_id", (cid,)))
+        state = (db.store_generation(con), tuple(part), head, links)
+        return part, sha256(repr(state).encode()).hexdigest()
+
+
 @db.atomic
-def delete_component(con, cid):
+def delete_component(con, cid, *, expected_revision=None):
     if not _valid_id(cid):
         raise NotFound(f"part {cid}")
     used = con.execute("SELECT COUNT(*) FROM ticket_parts WHERE component_id=?", (cid,)).fetchone()[0]
     if used:
         raise ValidationError(f"Part is used in {used} ticket(s); remove it from them first.", "form")
+    if expected_revision is not None and expected_revision != component_delete_scope(con, cid)[1]:
+        raise ValidationError("Part or stock changed since confirmation. Review the current part before deleting.", "form")
     cur = con.execute("DELETE FROM components WHERE id=?", (cid,))
     if cur.rowcount == 0:
         raise NotFound(f"part {cid}")

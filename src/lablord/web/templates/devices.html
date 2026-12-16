@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Devices — {{ shop_name }}{% endblock %}
+{% block content %}
+<section class="ms-panel" aria-labelledby="devices-title">
+<div class="ms-panel__header"><h1 id="devices-title">Devices</h1><a class="ms-underline" href="/tickets/new">New repair</a></div>
+<div class="ms-panel__body">
+<form method="get" action="/devices/" role="search" class="device-filters" data-branches='{{ choices|tojson }}'
+      hx-sync="closest form:replace" hx-push-url="true" hx-target="#devices-results" hx-select="#devices-results > *" hx-include="closest form">
+<label class="ms-field"><span class="ms-sr-only">Search devices</span>
+<input id="q" type="search" name="q" maxlength="500" placeholder="Search devices" value="{{ q }}" hx-get="/devices/" hx-trigger="input changed delay:120ms, search"></label>
+<select name="device_type" aria-label="Device type" hx-get="/devices/" hx-trigger="change">
+<option value="">All types</option>{% for name in choices if name %}<option{% if kind == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+</select>
+<select name="brand" aria-label="Brand" hx-get="/devices/" hx-trigger="change">
+<option value="">All brands</option>{% for name in choices[''] %}<option{% if brand == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+</select>
+<div class="ms-cluster"><noscript><button class="ms-button" type="submit">Find</button></noscript><a class="ms-button ms-button--quiet" href="/devices/">Clear</a></div>
+</form>
+</div>
+<div id="devices-results" aria-live="polite">{% include "_devices_results.html" %}</div>
+</section>
+<script src="/static/device-filters.js" defer></script>
+{% endblock %}

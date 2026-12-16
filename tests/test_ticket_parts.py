@@ -1,3 +1,4 @@
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -121,8 +122,11 @@ class CoreRules(Seeded):
 
 
 class Web(WebCase):
+    def choice(self, pid):
+        return re.search(fr'<option value="({pid}:[a-f0-9]+)"', self.get("/tickets/1")[2])[1]
+
     def test_add_part_htmx_preserves_unsaved_text(self):
-        form = {"action": "add-part", "part_id": "3", "qty": "4", "brand": "TypedBrand", "repair_report": "unsaved note"}
+        form = {"action": "add-part", "part_id": self.choice(3), "qty": "4", "brand": "TypedBrand", "repair_report": "unsaved note"}
         status, headers, body = self.post("/tickets/1", form, headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("Part added.", body)
@@ -137,14 +141,14 @@ class Web(WebCase):
     def test_locked_window(self):
         _, _, body = self.get("/tickets/3")
         self.assertNotIn('id="part_id"', body)
-        status, _, body = self.post("/tickets/3", {"action": "add-part", "part_id": "3", "qty": "1"},
+        status, _, body = self.post("/tickets/3", {"action": "add-part", "part_id": self.choice(3), "qty": "1"},
                                            headers={"HX-Request": "true"})
         self.assertEqual(status, 200)
         self.assertIn("locked", body)
         self.assertEqual(inv.get_component(self.con, 3)["quantity"], 95)
 
     def test_part_resubmission_does_not_consume_stock_twice(self):
-        form = {"action": "add-part", "parts_snapshot": "1", "part_id": "3", "qty": "2",
+        form = {"action": "add-part", "parts_snapshot": "1", "part_id": self.choice(3), "qty": "2",
                 "repair_report": "Unsubmitted draft"}
         status, _, body = self.post("/tickets/1", form)
         self.assertEqual(status, 200)
@@ -158,7 +162,7 @@ class Web(WebCase):
 
     def test_blank_submitted_quantity_does_not_consume_stock(self):
         status, _, body = self.post("/tickets/1", {
-            "action": "add-part", "parts_snapshot": "1", "part_id": "3", "qty": "",
+            "action": "add-part", "parts_snapshot": "1", "part_id": self.choice(3), "qty": "",
         })
         self.assertEqual(status, 200)
         self.assertIn("Quantity must be a whole number.", body)

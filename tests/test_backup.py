@@ -7,8 +7,179 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from lablord import backup, core, db, export, photos, seed
+from lablord import backup, core, db, devices, export, photos, seed
 from helpers import Scratch, Seeded
+
+
+def contents(folder):
+    return {p.relative_to(folder): hashlib.sha256(p.read_bytes()).digest() for p in folder.rglob("*") if p.is_file()}
+
+
+class ArchiveProtection(Scratch):
+    def test_legacy_archive_cannot_be_a_working_store(self):
+        with closing(sqlite3.connect(self.root / db.FILENAME)) as con:
+            con.executescript(db.SCHEMA + db.MIGRATE_4_TO_5)
+            backup.create(con, self.live)
+        before = contents(self.live)
+        commands = (("stats", "--json"), ("customers", "add", "--name", "No"),
+                    ("seed", "--force", "--yes"), ("init", "--force", "--yes"),
+                    ("init", "--demo", "--force", "--yes"), ("backup", str(self.root / "copy")))
+        for index, args in enumerate(commands):
+            with self.subTest(args=args):
+                archive = self.root / f"archive-{index}"
+                shutil.copytree(self.live, archive)
+                code, _, err = self.run_cli("--data-dir", str(archive), *args)
+                self.assertEqual(contents(archive), before)
+                self.assertEqual(code, 1, err)
+                self.assertIn("restore", err)
+
+    def test_restore_cannot_write_into_its_own_archive(self):
+        with closing(db.connect(self.root)) as con:
+            backup.create(con, self.live)
+        with self.assertRaisesRegex(ValueError, "archive"):
+            backup.restore(self.live, self.live / "nested")
+        self.assertFalse((self.live / "nested").exists())
+
+    def test_direct_archive_open_and_reset_are_blocked(self):
+        with closing(db.connect(self.root)) as con:
+            backup.create(con, self.live)
+        before = contents(self.live)
+        self.demo.mkdir()
+        (self.demo / db.FILENAME).symlink_to(self.live / db.FILENAME)
+        hardlink = self.root / "alias"
+        hardlink.mkdir()
+        (hardlink / db.FILENAME).hardlink_to(self.live / db.FILENAME)
+        for folder in (self.live, self.demo, hardlink):
+            with self.subTest(folder=folder):
+                with self.assertRaisesRegex(RuntimeError, "restore"):
+                    db.connect(folder, create=False).close()
+                with self.assertRaisesRegex(RuntimeError, "restore"):
+                    db.initialize(folder, overwrite=True)
+        self.assertEqual(contents(self.live), before)
+
+
+def historical_schema(version):
+    migrations = (db.MIGRATE_4_TO_5, db.MIGRATE_5_TO_6, db.MIGRATE_6_TO_7, db.MIGRATE_7_TO_8)
+    return db.SCHEMA + "".join(migrations[:version - 4])
+
+
+class SchemaChecks(Scratch):
+    def test_cli_backup_preserves_raw_formats_and_restores_migrate_with_photos_and_history(self):
+        from PIL import Image
+
+        stream = io.BytesIO()
+        Image.new("RGB", (40, 20), "blue").save(stream, "PNG")
+        for version in (5, 6, 7, 8):
+            with self.subTest(version=version):
+                store = self.root / str(version)
+                store.mkdir()
+                archive = self.root / f"archive-{version}"
+                target = self.root / f"target-{version}"
+                with closing(sqlite3.connect(store / db.FILENAME)) as con:
+                    con.row_factory = sqlite3.Row
+                    con.executescript(historical_schema(version) + """
+                        INSERT INTO customers(name) VALUES ('Δοκιμή');
+                        INSERT INTO tickets(customer_id, model, serial) VALUES (1, 'Amp', '001');
+                        INSERT INTO components(name, quantity) VALUES ('Jack', 4);
+                        INSERT INTO ticket_parts VALUES (1, 1, 2);
+                    """)
+                    if version == 8:
+                        devices.backfill(con)
+                        con.commit()
+                    stream.seek(0)
+                    photo = photos.add_photo(con, 1, stream, "intake", "Αρχική εικόνα")
+                before = contents(store)
+                code, _, err = self.run_cli("--data-dir", str(store), "backup", str(archive))
+                self.assertEqual(code, 0, err)
+                self.assertEqual(contents(store), before)
+                snapshot = contents(archive)
+                backup.restore(archive, target)
+                with closing(sqlite3.connect(target / db.FILENAME)) as raw:
+                    self.assertEqual(raw.execute("PRAGMA user_version").fetchone()[0], version)
+                    self.assertTrue(db.store_generation(raw))
+                with closing(db.connect(target, create=False)) as con:
+                    core.set_status(con, 1, "closed")
+                    history = con.execute("SELECT * FROM record_history ORDER BY id").fetchall()
+                    self.assertGreater(len(history), 1)
+                    after = backup.create(con, self.root / f"after-{version}")
+                again = backup.restore(after, self.root / f"again-{version}")
+                with closing(db.connect(again, create=False)) as con:
+                    self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+                    self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                    self.assertFalse(con.execute("PRAGMA foreign_key_check").fetchall())
+                    self.assertEqual(con.execute("SELECT * FROM record_history ORDER BY id").fetchall(), history)
+                    self.assertEqual(core.get_customer(con, 1)["name"], "Δοκιμή")
+                    self.assertEqual(core.get_ticket(con, 1)["serial"], "001")
+                    self.assertEqual(core.list_ticket_parts(con, 1)[0]["quantity"], 2)
+                    self.assertEqual(con.execute("SELECT model FROM ticket_devices td JOIN device_models m "
+                                                 "ON m.id=td.model_id WHERE ticket_id=1").fetchone()[0], "Amp")
+                    restored = photos.get_photo(con, 1, photo["id"])
+                    self.assertEqual(restored["caption"], "Αρχική εικόνα")
+                    self.assertEqual(photos.path_for(con, restored).read_bytes(), stream.getvalue())
+                self.assertEqual(contents(archive), snapshot)
+
+    def test_cli_backup_rejects_missing_table_without_upgrading_first(self):
+        with closing(sqlite3.connect(self.root / db.FILENAME)) as con:
+            con.executescript(historical_schema(5) + "DROP TABLE ticket_parts")
+        before = contents(self.root)
+        self.assertIn("ticket_parts", self.command("backup", str(self.live), status=1))
+        self.assertEqual(contents(self.root), before)
+
+    def test_incomplete_stores_fail_backup_and_checksummed_restore(self):
+        cases = (
+            (5, "DROP TABLE ticket_parts"),
+            (6, "ALTER TABLE tickets DROP COLUMN diagnosis_report"),
+            (7, "DROP TABLE record_history"),
+            (7, "DELETE FROM record_history"),
+            (8, "DROP TABLE ticket_parts"),
+            (8, "ALTER TABLE ticket_photos RENAME COLUMN mime TO missing"),
+            (8, "DROP TABLE ticket_devices; CREATE TABLE ticket_devices ("
+                "ticket_id INTEGER PRIMARY KEY, model_id INTEGER NOT NULL)"),
+            (8, "DROP TABLE ticket_devices; CREATE TABLE ticket_devices ("
+                "ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE, "
+                "model_id INTEGER REFERENCES device_models(id)); INSERT INTO tickets DEFAULT VALUES; "
+                "INSERT INTO ticket_devices VALUES (1, NULL)"),
+            (8, "DROP INDEX device_path"),
+            (8, "INSERT INTO tickets(brand) VALUES ('Brand')"),
+            (8, "INSERT INTO tickets(brand, model) VALUES ('Brand', 'Amp'); "
+                "INSERT INTO device_models(model, model_key) VALUES ('Amp', 'amp'); "
+                "INSERT INTO ticket_devices VALUES (1, 1)"),
+            (8, "INSERT INTO tickets(model) VALUES ('Amp'); "
+                "INSERT INTO device_models(model, model_key) VALUES ('Other', 'other'); "
+                "INSERT INTO ticket_devices VALUES (1, 1)"),
+            (8, "INSERT INTO tickets(model) VALUES ('Amp'); "
+                "INSERT INTO device_models(model, model_key) VALUES ('Amp', 'other'); "
+                "INSERT INTO ticket_devices VALUES (1, 1)"),
+            (8, "INSERT INTO tickets(device_type) VALUES ('  '); "
+                "INSERT INTO device_models(model, model_key) VALUES ('', ''); "
+                "INSERT INTO ticket_devices VALUES (1, 1)"),
+            (8, "INSERT INTO tickets(serial) VALUES (CAST(x'80' AS TEXT))"),
+            (8, "PRAGMA user_version=9"),
+        )
+        for index, (version, damage) in enumerate(cases):
+            store = self.root / str(index)
+            store.mkdir()
+            path = store / db.FILENAME
+            with closing(sqlite3.connect(path)) as con:
+                con.executescript(historical_schema(version) + damage)
+                self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertFalse(con.execute("PRAGMA foreign_key_check").fetchall())
+                with self.subTest(operation="backup", damage=damage):
+                    dest = store / "backup"
+                    before = contents(store)
+                    with self.assertRaisesRegex(ValueError, "backup"):
+                        backup.create(con, dest)
+                    self.assertFalse(dest.exists())
+                    self.assertEqual(contents(store), before)
+            # Simulate an archive produced by an older, less strict writer.
+            (store / "manifest.json").write_text(json.dumps({db.FILENAME: hashlib.sha256(path.read_bytes()).hexdigest()}))
+            before = contents(store)
+            with self.subTest(operation="restore", damage=damage):
+                dest = self.root / f"restore-{index}"
+                with self.assertRaisesRegex(ValueError, "backup"):
+                    backup.restore(store, dest)
+                self.assertFalse(dest.exists())
+                self.assertEqual(contents(store), before)
 
 
 class Backup(Scratch):
@@ -20,11 +191,25 @@ class Backup(Scratch):
         self.con = self.enterContext(closing(db.connect(self.store)))
         seed.seed(self.con)
 
+    def test_snapshot_preserves_normalized_partial_and_blank_device_paths(self):
+        cid = core.add_customer(self.con, "Customer")
+        first = core.create_ticket(self.con, cid, device_type="Café Straße")
+        second = core.create_ticket(self.con, cid, device_type="  CAFE\u0301   STRASSE ")
+        blank = core.create_ticket(self.con, cid, model=" \t ")
+        before = contents(self.store)
+        backup.create(self.con, self.archive)
+        self.assertEqual(contents(self.store), before)
+        backup.restore(self.archive, self.target)
+        with closing(db.connect(self.target, create=False)) as restored:
+            links = dict(restored.execute("SELECT ticket_id, model_id FROM ticket_devices"))
+            self.assertEqual(links[first], links[second])
+            self.assertNotIn(blank, links)
+            self.assertTrue(any(not model["tickets"] for model in devices.catalogue(restored)))
+
     def test_private_snapshot_without_credentials(self):
         (self.store / ".operator").write_text("private")
         self.con.execute("PRAGMA journal_mode=WAL")
-        with db.transaction(self.con):
-            self.con.execute("UPDATE tickets SET model='updated' WHERE id=1")
+        core.edit_ticket(self.con, 1, model="updated")
         backup.create(self.con, self.archive)
         self.assertEqual({p.name for p in self.archive.iterdir()}, {db.FILENAME, "manifest.json"})
         backup.restore(self.archive, self.target)
@@ -47,6 +232,35 @@ class Backup(Scratch):
         stream.seek(0)
         row = photos.add_photo(self.con, 1, stream, "intake")
         return photos.path_for(self.con, row).relative_to(self.store)
+
+    def test_each_restore_renews_only_the_staged_copy_generation(self):
+        generation = db.store_generation(self.con)
+        self.assertTrue(generation)
+        backup.create(self.con, self.archive)
+        before = contents(self.archive)
+        generations = {generation}
+        for dest in (self.target, self.demo):
+            backup.restore(self.archive, dest)
+            with closing(sqlite3.connect(dest / db.FILENAME)) as con:
+                fresh = db.store_generation(con)
+                self.assertTrue(fresh)
+                self.assertNotIn(fresh, generations)
+                generations.add(fresh)
+        self.assertEqual(contents(self.archive), before)
+        self.assertEqual(db.store_generation(self.con), generation)
+
+    def test_failed_generation_renewal_never_publishes(self):
+        backup.create(self.con, self.archive)
+        before = contents(self.archive)
+
+        def fail(con):
+            self.assertFalse((self.target / db.FILENAME).exists())
+            raise RuntimeError("generation error")
+
+        with patch.object(db, "renew_generation", fail), self.assertRaisesRegex(RuntimeError, "generation error"):
+            backup.restore(self.archive, self.target)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(contents(self.archive), before)
 
     def test_only_referenced_originals(self):
         photo = self.original()
@@ -138,6 +352,8 @@ class Backup(Scratch):
         copy = shutil.copyfile
 
         def competing_writer(src, dst):
+            with self.assertRaisesRegex(RuntimeError, "restore"):
+                db.connect(self.archive, create=False).close()
             with self.assertRaisesRegex(sqlite3.OperationalError, "locked"), db.transaction(other):
                 other.execute("DELETE FROM ticket_photos")
             with src.open("rb") as stream, self.assertRaisesRegex(sqlite3.OperationalError, "locked"):

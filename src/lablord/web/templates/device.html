@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}{{ model.brand }} {{ model.model or model.device_type or 'Device' }} — {{ shop_name }}{% endblock %}
+{% block content %}
+<section class="ms-panel device-page">
+<div class="ms-panel__header"><h1>{{ model.model or 'Model not recorded' }}</h1><a class="ms-underline" href="/tickets/new?device={{ model.id }}">New repair</a></div>
+<div class="ms-subbar"><span><a class="ms-underline" href="/devices/">Devices</a> / {{ model.device_type or 'Type not recorded' }} / {{ model.brand or 'Brand not recorded' }}</span></div>
+<h2 class="device-group">Repairs for this model ({{ tickets|length }})</h2>
+{% for item in tickets %}
+<a class="model-visit" href="/tickets/{{ item.id }}">
+<strong>#{{ item.id }}</strong>
+<span>{{ item.customer_name or 'No customer' }}{% if item.serial %}<small>Serial: {{ item.serial }}</small>{% endif %}</span>
+<span>{{ item.reported_issue or 'No issue recorded' }}</span>
+<span>{{ 'Closed' if item.closed else ('Waiting for parts' if item.waiting_parts else 'Open') }}<small>{{ item.created_at[:10] }}</small></span>
+</a>
+{% else %}<div class="ms-panel__body"><p class="ms-empty">No repairs yet. Choose New repair to use this model.</p></div>{% endfor %}
+</section>
+{% endblock %}

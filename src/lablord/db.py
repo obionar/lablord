@@ -3,13 +3,16 @@ import re
 import sqlite3
 import tempfile
 import unicodedata
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import wraps
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 6
+from . import devices, history
+
+SCHEMA_VERSION = 8
 FILENAME = "lablord.db"
+BACKUP_MANIFEST = "manifest.json"
 
 _TICKET_TABLE = """
 CREATE TABLE tickets (
@@ -126,6 +129,49 @@ WHERE repair_report GLOB '*RepairFlow repairs #[0-9]*' OR repair_report GLOB '*R
 PRAGMA user_version=6;
 """
 
+MIGRATE_6_TO_7 = """
+CREATE TABLE record_history (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  action_id   TEXT NOT NULL,
+  occurred_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  source      TEXT NOT NULL,
+  kind        TEXT NOT NULL,
+  record_id   INTEGER NOT NULL,
+  event       TEXT NOT NULL,
+  changes     TEXT NOT NULL DEFAULT '{}',
+  related     TEXT,
+  related_id  INTEGER
+);
+CREATE INDEX history_record ON record_history(kind, record_id, id DESC);
+INSERT INTO record_history(action_id, source, kind, record_id, event)
+VALUES ('start', 'system', 'system', 0, 'Tracking started');
+PRAGMA user_version=7;
+"""
+
+MIGRATE_7_TO_8 = """
+CREATE TABLE device_types (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE
+);
+CREATE TABLE device_brands (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE
+);
+CREATE TABLE device_models (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type_id INTEGER REFERENCES device_types(id),
+  brand_id INTEGER REFERENCES device_brands(id),
+  model TEXT NOT NULL, model_key TEXT NOT NULL
+);
+CREATE UNIQUE INDEX device_path ON device_models(ifnull(type_id,0), ifnull(brand_id,0), model_key);
+CREATE TABLE ticket_devices (
+  ticket_id INTEGER PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
+  model_id INTEGER NOT NULL REFERENCES device_models(id)
+);
+CREATE INDEX tickets_by_model ON ticket_devices(model_id);
+PRAGMA user_version=8;
+"""
+
 MIGRATE_1_TO_2 = f"""
 ALTER TABLE tickets RENAME TO tickets_old;
 {_TICKET_TABLE}
@@ -210,13 +256,25 @@ def _run_script(con, script):
             con.execute(statement)
 
 
+class StoreChanged(Exception):
+    """The saved form and the connection no longer refer to the same store."""
+
+
+class _Connection(sqlite3.Connection):
+    """Web writes may bind a generation, including None for legacy stores."""
+
+
 @contextmanager
 def transaction(con, *, immediate=True):
     outer = not con.in_transaction
     if outer:
         con.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
-        yield
+        # A seed/reset may have committed between request validation and the write lock.
+        if outer and hasattr(con, "form_generation") and store_generation(con) != con.form_generation:
+            raise StoreChanged()
+        with history.action() if outer else nullcontext():
+            yield
         if outer:
             con.commit()
     except BaseException:
@@ -264,14 +322,35 @@ def _ensure_stock_bounds(con):
                 "BEGIN SELECT RAISE(ABORT, 'invalid stock quantity'); END")
 
 
-def connect(data_dir, *, create=True):
+def check_working_store(data_dir):
+    """Never open a snapshot as a working DB, even via a file alias."""
+    target = Path(data_dir) / FILENAME
+    if any(os.path.lexists(folder / BACKUP_MANIFEST) for folder in (target.parent, target.resolve().parent)):
+        raise RuntimeError("This is a backup archive. Use restore into a fresh directory first.")
+    # SQLite would create the missing target beside potentially orphaned sidecars.
+    if target.is_symlink() and not target.exists():
+        raise RuntimeError(f"Refusing a dangling database symlink at {target}. Use a fresh directory.")
+    if target.is_file() and target.stat().st_nlink > 1:
+        raise RuntimeError("Refusing a hard-linked database. Use restore into a fresh directory instead.")
+
+
+def _check_sidecars(target, *, replacing=False):
+    # Opening SQLite can recover or discard these files even before the first write.
+    if any(os.path.lexists(target.with_name(target.name + suffix))
+           for suffix in ("-journal", "-wal", "-shm")) and (replacing or not target.exists()):
+        raise RuntimeError(f"SQLite sidecar files exist for {target}; preserve them and use a fresh directory")
+
+
+def connect(data_dir, *, create=True, source="app"):
     data_dir = Path(data_dir)
+    check_working_store(data_dir)
     db_path = data_dir / FILENAME
     if create:
         data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _check_sidecars(db_path)
         con = sqlite3.connect(db_path)
     else:
-        con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=rw", uri=True)
+        con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=rw", uri=True, factory=_Connection)
     try:
         os.chmod(db_path, 0o600)
         con.row_factory = sqlite3.Row
@@ -293,7 +372,7 @@ def connect(data_dir, *, create=True):
                 _run_script(con, MIGRATE_2_TO_3)
             elif version == 2:
                 _run_script(con, MIGRATE_2_TO_3)
-            elif version not in (3, 4, 5, SCHEMA_VERSION):
+            elif version not in (3, 4, 5, 6, 7, SCHEMA_VERSION):
                 raise RuntimeError(f"unsupported schema version {version}")
             if version in (1, 2, 3):
                 _migrate_ids(con)
@@ -304,10 +383,18 @@ def connect(data_dir, *, create=True):
                 _split_repairflow(con)
                 if con.execute("PRAGMA foreign_key_check").fetchone():
                     raise RuntimeError("foreign key check failed after migration")
+            if version < 7:
+                _run_script(con, MIGRATE_6_TO_7)
+            if version < 8:
+                _run_script(con, MIGRATE_7_TO_8)
+                devices.backfill(con)
+                if con.execute("PRAGMA foreign_key_check").fetchone():
+                    raise RuntimeError("foreign key check failed after device migration")
             con.commit()
         _ensure_stock_bounds(con)
         # Migration rebuilds tables with foreign keys disabled; enforce them for all normal operations.
         con.execute("PRAGMA foreign_keys=ON")
+        history.install(con, source)
     except BaseException:
         con.close()  # rolls back any open migration transaction
         raise
@@ -341,16 +428,18 @@ def has_photo_files(data_dir):
 def initialize(data_dir, populate=None, overwrite=False):
     """Build a fresh database beside the target, then publish it in one step."""
     data_dir = Path(data_dir)
+    check_working_store(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = data_dir / FILENAME
     exists = f"database already exists at {target}; use --force to replace it"
     if not overwrite and (target.exists() or target.is_symlink()):
         raise FileExistsError(exists)
 
+    _check_sidecars(target, replacing=True)
     if has_photo_files(data_dir):
         raise RuntimeError("Cannot initialize over retained repair photos. Use a fresh directory.")
     with tempfile.TemporaryDirectory(dir=data_dir, prefix=".lablord-init-") as tmp:
-        con = connect(tmp)
+        con = connect(tmp, source="import")
         try:
             renew_generation(con)
             if populate is not None:
@@ -360,10 +449,9 @@ def initialize(data_dir, populate=None, overwrite=False):
         finally:
             con.close()
         staged = Path(tmp) / FILENAME
+        check_working_store(data_dir)
+        _check_sidecars(target, replacing=True)
         if overwrite:
-            if any(target.with_name(target.name + suffix).exists()
-                   for suffix in ("-journal", "-wal", "-shm")):
-                raise RuntimeError(f"SQLite sidecar files exist for {target}; stop the app before replacing it")
             if target.exists():
                 # Inspect without migrating the database being replaced.
                 with closing(sqlite3.connect(target.resolve().as_uri() + "?mode=rw", uri=True)) as old:

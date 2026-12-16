@@ -23,7 +23,7 @@ Select two photos, even from the same stage. <button class="ms-button" type="sub
 <details class="photo-tools" {% if not standalone %}hidden{% endif %} {% if editing %}open{% endif %}>
 <summary>Edit photo #{{ row.id }}</summary>
 <form method="post" action="{{ base }}/edit" class="ms-stack" data-save='{{ dict(stage=row.stage, caption=row.caption)|tojson if editing }}'>
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 <input type="hidden" name="expected" value="{{ draft.expected if editing else photos.snapshot(row) }}">
 <label>Stage <select name="stage">{% for code, name in photos.STAGES.items() %}<option value="{{ code }}" {% if code == value.stage %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
 <label>Caption <input name="caption" maxlength="500" value="{{ value.caption }}"></label>
@@ -32,10 +32,11 @@ Select two photos, even from the same stage. <button class="ms-button" type="sub
 <details>
 <summary>Delete photo…</summary>
 <form method="post" action="{{ base }}/delete" class="ms-stack">
-<input type="hidden" name="_csrf" value="{{ csrf }}">
+{% include "_form_tokens.html" %}
 <input type="hidden" name="expected" value="{{ photos.snapshot(row) }}">
 <img src="{{ base }}/preview" loading="lazy" alt="Photo #{{ row.id }} to delete">
-<label><input required type="checkbox" name="confirm" value="yes"> Permanently delete #{{ row.id }}</label>
+<p>This removes the original and previews from this store. Captions remain in ticket history. Existing backups and exports are not changed.</p>
+<label><input required type="checkbox" name="confirm" value="yes"> Delete photo #{{ row.id }}</label>
 <button type="submit" class="ms-button ms-button--danger">Confirm delete photo</button>
 </form>
 </details>

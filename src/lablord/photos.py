@@ -14,6 +14,7 @@ STAGES = {"intake": "Intake", "during": "During repair", "final": "Final", "othe
 MAX_BYTES = 16 * 1024 * 1024
 _SIZES = {"thumb": 320, "preview": 1600}
 _KEY = re.compile("[0-9a-f]{32}")
+_NO_CAPTION = object()
 
 
 def list_photos(con, tid):
@@ -110,8 +111,15 @@ def _decode(data):
         raise ValidationError("Choose a valid JPEG, PNG or WebP photo.") from exc
 
 
-def add_photo(con, tid, stream, stage, caption=""):
-    caption = _caption(stage, caption)
+def add_photo(con, tid, stream, stage, caption=_NO_CAPTION):
+    """Return the photo row. A retry omitting the caption accepts the existing one."""
+    return upload_photo(con, tid, stream, stage, caption)[0]
+
+
+def upload_photo(con, tid, stream, stage, caption):
+    """Return (photo row, created) from the same transaction as the duplicate check."""
+    supplied = caption is not _NO_CAPTION
+    caption = _caption(stage, caption if supplied else "")
     data = stream.read(MAX_BYTES + 1)
     with _decode(data) as image:
         mime = image.get_format_mimetype()
@@ -122,8 +130,19 @@ def add_photo(con, tid, stream, stage, caption=""):
         prior = con.execute("SELECT * FROM ticket_photos WHERE ticket_id=? AND stage=? AND sha256=?",
                             (tid, stage, digest)).fetchone()
         if prior:
-            path_for(con, prior)
-            return dict(prior)
+            # The upload already matches the recorded digest. Compare every byte, including EOF.
+            try:
+                with path_for(con, prior).open("rb") as source:
+                    intact = prior["size_bytes"] == len(data) and source.read(len(data) + 1) == data
+            except (NotFound, OSError):
+                intact = False
+            if not intact:
+                raise ValidationError(f"Photo #{prior['id']} original is missing, unreadable or damaged. "
+                                      "Nothing was overwritten. Check your backup.")
+            if supplied and caption != prior["caption"]:
+                raise ValidationError(f"Photo #{prior['id']} already exists in this stage. "
+                                      f"Different caption not saved. Use Edit photo #{prior['id']}.", "caption")
+            return dict(prior), False
         key = uuid4().hex
         folder = _directory(con, "original")
         folder.parent.mkdir(mode=0o700, exist_ok=True)
@@ -135,7 +154,7 @@ def add_photo(con, tid, stream, stage, caption=""):
         cur = con.execute(
             "INSERT INTO ticket_photos(ticket_id,stage,caption,storage_key,mime,size_bytes,sha256) "
             "VALUES (?,?,?,?,?,?,?)", (tid, stage, caption, key, mime, len(data), digest))
-        return get_photo(con, tid, cur.lastrowid)
+        return get_photo(con, tid, cur.lastrowid), True
 
 
 def snapshot(row):

@@ -9,7 +9,6 @@
 <div class="ms-field"><label class="ms-label" for="approve-report">Review imported text before printing</label>
 <select id="approve-report" name="approve_report"><option value="0" selected>Keep off customer copy</option><option value="1">Approve final report for print</option></select></div>
 {% endif %}
-{% if ticket.import_history %}<details class="repair-disclosure"><summary>Original RepairFlow history · private</summary><p class="repair-import-history">{{ ticket.import_history }}</p></details>{% endif %}
 <button id="save-repair-report" class="ms-button ms-button--primary" type="submit" name="action" value="report">Save report</button>
 {{ feedback("report") }}
 </div>

@@ -28,7 +28,7 @@ class Upgrade(Scratch):
             old.commit()
         for _ in range(2):
             with closing(db.connect(self.root, create=False)) as con:
-                self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 6)
+                self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
                 customer = core.get_customer(con, 1)
                 self.assertEqual(customer["company"], "Parts Co")
                 self.assertIn("Regular", customer["notes"])
@@ -59,7 +59,7 @@ class Upgrade(Scratch):
             backup.create(con, self.root / "archive")
         restored = backup.restore(self.root / "archive", self.root / "restored")
         with closing(db.connect(restored, create=False)) as con:
-            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(con.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
 
     def test_edited_total_and_ambiguous_labels_are_not_reinterpreted(self):
         with closing(sqlite3.connect(self.root / db.FILENAME)) as old:
@@ -140,7 +140,7 @@ class BenchPage(WebCase):
         for selectors in re.findall(r"([^{}]+)\{\s*display:\s*none\b", print_css):
             if ":has(" not in selectors:  # Older browsers discard the entire selector list.
                 hidden.update(s.strip() for s in selectors.split(","))
-        for selector in (".repair-ticket .repair-screen", "#ticket-update", "#session-warning", "#photos", "#photo-view"):
+        for selector in (".repair-ticket .repair-screen", "#ticket-update", "#session-warning", "#photos", "#photo-view", ".record-history"):
             self.assertIn(selector, hidden)
 
     def test_private_notes_are_searchable_but_not_printed(self):
@@ -169,7 +169,9 @@ class BenchPage(WebCase):
         self.assertIn("Waiting for parts", self.get("/tickets/?status=waiting")[2])
         self.assertIn("Overdue", self.get("/")[2])
         self.assertIn("SignalGenerator", self.get("/tickets/?status=overdue")[2])
-        self.post(path, dict(action="status", state_snapshot="waiting,0,0", state="repaired", payment="1", pickup="1"))
+        snapshot = re.search(r'name="prices_snapshot" value="([^"]+)"', self.get(path)[2])[1]
+        self.post(path, dict(action="status", state_snapshot="waiting,0,0", state="repaired", payment="1",
+                             pickup="1", prices_snapshot=snapshot))
         current = core.get_ticket(self.con, tid)
         self.assertFalse(current["waiting_parts"])
         for field in ("picked_up_at", "paid_at"):
