@@ -35,8 +35,10 @@ def _file(source, relative):
 
 def _requirements(con, table):
     # Only use names from our own DDL. Ignore column order and SQLite's internal key IDs.
-    for row in con.execute('SELECT name, pk, "notnull" FROM pragma_table_info(?)', (table,)):
-        yield ("column", *row)
+    for row in con.execute('SELECT name, pk, "notnull", type, dflt_value FROM pragma_table_info(?)', (table,)):
+        yield ("column", *row[:3])
+        if table == "device_models" and row[0] == "archived":
+            yield ("archived type and default", *row[3:])
     for row in con.execute("SELECT * FROM pragma_foreign_key_list(?)", (table,)):
         yield ("foreign key", *row[2:])
     for (name,) in con.execute('SELECT name FROM pragma_index_list(?) WHERE "unique" AND NOT partial', (table,)):
@@ -45,9 +47,13 @@ def _requirements(con, table):
 
 def _check_schema(con, version):
     # integrity_check and foreign_key_check cannot detect a missing table or constraint.
-    migrations = (db.MIGRATE_4_TO_5, db.MIGRATE_5_TO_6, db.MIGRATE_6_TO_7, db.MIGRATE_7_TO_8)
+    migrations = (db.MIGRATE_4_TO_5, db.MIGRATE_5_TO_6, db.MIGRATE_6_TO_7, db.MIGRATE_7_TO_8, db.MIGRATE_8_TO_9)
     if not 5 <= version <= 4 + len(migrations):
         raise ValueError("unsupported backup schema")
+    # A mislabeled snapshot would bypass archive checks and fail the column addition on open.
+    if version < 9 and con.execute("SELECT 1 FROM pragma_table_xinfo('device_models') "
+                                   "WHERE name='archived' COLLATE NOCASE").fetchone():
+        raise ValueError("unexpected archived column in legacy backup")
     with closing(sqlite3.connect(":memory:")) as reference:
         reference.executescript(db.SCHEMA + "".join(migrations[:version - 4]))
         tables = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
@@ -64,7 +70,6 @@ def _check_device_links(con):
     # Foreign keys cannot detect a missing link or a link to a different path.
     rows = con.execute("""
         SELECT t.id, td.model_id, t.device_type, t.brand, t.model,
-               dt.name, b.name, m.model,
                coalesce(dt.name_key, ''), coalesce(b.name_key, ''), m.model_key
         FROM tickets t
         LEFT JOIN ticket_devices td ON td.ticket_id=t.id
@@ -77,8 +82,7 @@ def _check_device_links(con):
         if row["model_id"] is None:
             valid = not any(path)
         else:
-            model_path = tuple(map(devices.key, row[5:8]))
-            valid = any(path) and path == model_path == row[8:]
+            valid = any(path) and path == row[5:]
         if not valid:
             raise ValueError(f"invalid backup device link for ticket {row['id']}")
 
@@ -99,7 +103,12 @@ def _validate(con):
     if version >= 7:
         history.page(con, "tickets", tickets[0]["id"] if tickets else 0, limit=1)
     if version >= 8:
+        try:
+            devices.validate_catalogue(con, has_archive=version >= 9)
+        except ValueError as exc:
+            raise ValueError(f"invalid backup {exc}") from exc
         _check_device_links(con)
+    if version >= 9:
         devices.get_model(con, 1)
 
 

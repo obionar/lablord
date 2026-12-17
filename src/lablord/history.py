@@ -34,6 +34,12 @@ def _log(con, source, kind, rid, event, changes, related=None, related_id=None):
     )
 
 
+def catalogue_event(con, source, mid, event, old, new):
+    # The catalogue has one timeline, including edits to models without repairs.
+    path = " / ".join(old[field] or "—" for field in ("device_type", "brand", "model"))
+    _log(con, source, "devices", 0, f"Model #{mid} · {event} · {path}", _diff(old, new))
+
+
 def _diff(old, new):
     # A browser posts an empty string for a blank optional field stored as NULL.
     # Neither is a change from the other. Preserve real clears and numeric zeros.
@@ -196,7 +202,7 @@ def _display(key, value):
         return money.format_cents(value)
     if key == "closed":
         return "Closed" if value else "Open"
-    if key in {"waiting_parts", "repaired", "picked_up", "paid", "report_needs_review"}:
+    if key in {"waiting_parts", "repaired", "picked_up", "paid", "report_needs_review", "archived"}:
         return "Yes" if value else "No"
     if key.endswith("_id"):
         return f"#{value}"

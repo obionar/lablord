@@ -15,6 +15,7 @@ def catalogue_page(con, render, query, partial=False):
             pairs = con.execute("""
                 SELECT DISTINCT t.name, b.name FROM device_models m
                 LEFT JOIN device_types t ON t.id=m.type_id LEFT JOIN device_brands b ON b.id=m.brand_id
+                WHERE m.archived=0
                 ORDER BY t.name_key, b.name_key""")
             brands = set()
             for name, make in pairs:

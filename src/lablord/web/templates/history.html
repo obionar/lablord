@@ -1,8 +1,9 @@
 {% extends "base.html" %}
-{% block title %}History · #{{ rid }} — {{ shop_name }}{% endblock %}
+{% block title %}History · {% if kind == 'devices' %}Device catalogue{% else %}#{{ rid }}{% endif %} — {{ shop_name }}{% endblock %}
 {% block content %}
 <div class="record-history" hx-history="false">
-  <p><a href="/{{ kind }}/{{ rid }}">← Back to {{ kind[:-1] }} #{{ rid }}</a></p>
+  {% if kind == 'devices' %}<p><a href="/devices/manage">← Manage Devices</a></p>
+  {% else %}<p><a href="/{{ kind }}/{{ rid }}">← Back to {{ kind[:-1] }} #{{ rid }}</a></p>{% endif %}
   <div id="history-results">{% include "_history.html" %}</div>
 </div>
 {% endblock %}

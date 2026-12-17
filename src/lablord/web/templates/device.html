@@ -3,7 +3,8 @@
 {% block content %}
 <section class="ms-panel device-page">
 <div class="ms-panel__header"><h1>{{ model.model or 'Model not recorded' }}</h1><a class="ms-underline" href="/tickets/new?device={{ model.id }}">New repair</a></div>
-<div class="ms-subbar"><span><a class="ms-underline" href="/devices/">Devices</a> / {{ model.device_type or 'Type not recorded' }} / {{ model.brand or 'Brand not recorded' }}</span></div>
+<div class="ms-subbar"><span><a class="ms-underline" href="/devices/">Devices</a> / {{ model.device_type or 'Type not recorded' }} / {{ model.brand or 'Brand not recorded' }}</span>
+<a class="ms-underline" href="/devices/manage?model={{ model.id }}">Manage this model</a></div>
 <h2 class="device-group">Repairs for this model ({{ tickets|length }})</h2>
 {% for item in tickets %}
 <a class="model-visit" href="/tickets/{{ item.id }}">

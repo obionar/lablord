@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Manage Devices — {{ shop_name }}{% endblock %}
+{% block content %}
+<section class="ms-panel catalogue-editor" aria-labelledby="manage-title" hx-history="false">
+  <div class="ms-panel__header">
+    <h1 id="manage-title">Manage Devices</h1>
+    <a class="ms-underline" href="/devices/">Back to Devices</a>
+  </div>
+  <div class="ms-subbar">
+    <nav class="ms-cluster" aria-label="Model visibility">
+      <a href="/devices/manage" {% if not archived %}aria-current="page"{% endif %}>Active</a>
+      <a href="/devices/manage?archived=1" {% if archived %}aria-current="page"{% endif %}>Archived</a>
+    </nav>
+    <a class="ms-underline" href="/history/devices/0">Catalogue history</a>
+  </div>
+  {% if models %}
+  <form method="post" action="/devices/manage/preview" id="manage-devices" class="catalogue-layout">
+    {% include "_form_tokens.html" %}
+    <div class="ms-panel__body">
+      <div class="catalogue-heading"><h2>1. Select models</h2><span class="ms-muted">{{ models|length }} available</span></div>
+      <label id="catalogue-search" hidden><span class="ms-sr-only">Filter models</span>
+        <input type="search" id="model-filter" placeholder="Filter by category, brand or model" autocomplete="off">
+      </label>
+      <div class="catalogue-options" role="group" aria-label="Models" tabindex="0">
+      {% for m in models %}
+        <label class="catalogue-choice" data-path="{{ m.device_type }} {{ m.brand }} {{ m.model }}">
+          <input type="checkbox" name="pick_{{ m.id }}" value="1" {% if m.id in selected %}checked{% endif %}>
+          <span><strong>{{ m.brand or '—' }} · {{ m.model or 'No model' }}</strong>
+            <small>{{ m.device_type or 'No category' }} · #{{ m.id }}</small></span>
+          <small>{{ m.tickets }} repair{{ '' if m.tickets == 1 else 's' }}</small>
+        </label>
+      {% endfor %}
+        <p id="model-empty" hidden>No matching models.</p>
+      </div>
+      <div class="catalogue-tools" hidden>
+        <button type="button" class="ms-underline" id="select-visible">Select visible</button>
+        <button type="button" class="ms-underline" id="clear-selection">Clear selection</button>
+      </div>
+    </div>
+    <div class="ms-panel__body catalogue-action">
+      <div class="catalogue-heading"><h2>2. Choose a change</h2></div>
+      <p id="selection-total" aria-live="polite" hidden></p>
+      {% if archived %}
+        <input type="hidden" name="action" value="restore">
+        <p>Restore these models to the catalogue and intake suggestions. Previous repairs stay where they are.</p>
+      {% else %}
+        <label>Action
+          <select name="action" id="catalogue-action">
+          {% for key, title in actions.items() if key != 'restore' %}
+            <option value="{{ key }}" {% if form.get('action') == key %}selected{% endif %}>{{ title }}</option>
+          {% endfor %}
+          </select>
+        </label>
+        <p data-help="move">Move one or more models and their repairs. Brands and model names stay the same.</p>
+        <p data-help="category brand">To rename a category or brand, select one model. The change applies everywhere that label is used, including archived models.</p>
+        <p data-help="model">To rename a model, select just that model. All its repairs will use the new name.</p>
+        <p data-help="merge">Select the duplicates only. Their repairs move to the model you keep. Duplicate labels will be archived.</p>
+        <p data-help="archive">Only models with zero repairs can be archived. Restore them later from Archived.</p>
+        <label id="new-label"><span>New name or category</span>
+          <input name="name" maxlength="200" autocomplete="off" value="{{ form.get('name', '') }}" list="category-list">
+        </label>
+        <datalist id="category-list">{% for name in categories %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+        <label id="keep-label">Model to keep (merge only)
+          <select name="target">
+            <option value="">Choose a model</option>
+            {% for m in models %}<option value="{{ m.id }}" {% if form.get('target') == m.id|string %}selected{% endif %}>#{{ m.id }} · {{ m.device_type or '—' }} / {{ m.brand or '—' }} / {{ m.model or '—' }}</option>{% endfor %}
+          </select>
+        </label>
+      {% endif %}
+      <button class="ms-button ms-button--primary" type="submit">Preview changes</button>
+      <small>Nothing is saved until you confirm.</small>
+    </div>
+  </form>
+  {% else %}
+  <div class="ms-panel__body">{{ 'No archived models.' if archived else 'No active models. Add a repair or restore an archived model.' }}</div>
+  {% endif %}
+</section>
+{% if models %}<script src="/static/manage-devices.js" defer></script>{% endif %}
+{% endblock %}

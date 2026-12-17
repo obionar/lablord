@@ -1,7 +1,7 @@
 {% set url = '/history/' ~ kind ~ '/' ~ rid %}
 <section class="ms-panel" aria-label="Record history">
   <div class="ms-panel__header">
-    <h2>History · {{ kind[:-1]|capitalize }} #{{ rid }}</h2>
+    <h2>History · {% if kind == "devices" %}Device catalogue{% else %}{{ kind[:-1]|capitalize }} #{{ rid }}{% endif %}</h2>
     <span class="ms-muted">Private</span>
   </div>
   <div class="ms-panel__body">

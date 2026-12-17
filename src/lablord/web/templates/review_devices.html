@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% macro path(m) -%}
+  <span class="catalogue-path">{{ m.device_type or '—' }} / {{ m.brand or '—' }} / <strong>{{ m.model or '—' }}</strong>
+    <small>#{{ m.id }}{% if m.archived %} · Archived{% endif %}</small></span>
+{%- endmacro %}
+{% block title %}Review changes — {{ shop_name }}{% endblock %}
+{% block content %}
+{% set back = '/devices/manage' ~ ('?archived=1' if action == 'restore' else '') %}
+<section class="ms-panel catalogue-editor" hx-history="false">
+  <div class="ms-panel__header"><h1>Review changes</h1><a class="ms-underline" href="{{ back }}">Cancel</a></div>
+  <div class="ms-subbar"><strong>{{ title }}</strong>
+    <span>{{ plan.changes|length }} model{{ '' if plan.changes|length == 1 else 's' }} · {{ plan.count }} repair{{ '' if plan.count == 1 else 's' }} affected</span>
+  </div>
+  <div class="ms-panel__body">
+    {% if plan.target %}
+      <p><strong>Keep:</strong> {{ path(plan.target) }} · {{ plan.target.tickets }} existing repairs unchanged.</p>
+      <p>Duplicate labels will be archived. Restoring those labels will not move repairs back.</p>
+    {% elif action in ['brand', 'category'] %}
+      <p>This changes the shared name everywhere, including any archived models shown below.</p>
+    {% endif %}
+    <p>Each repair stays separate. Customers, serial numbers, prices and payment status will not change.</p>
+    {% for change in plan.changes %}
+    <div class="catalogue-diff">
+      <div><small>Before</small>{{ path(change.old) }}</div>
+      <div><small>After</small>{{ path(plan.target or change.new) }}</div>
+      {% if change.tickets %}<div class="catalogue-links">Repairs:
+      {% for tid in change.tickets %}<a class="ms-underline" href="/tickets/{{ tid }}" target="_blank" rel="noopener">#{{ tid }}</a>{% endfor %}
+      </div>{% endif %}
+    </div>
+    {% endfor %}
+    <form method="post" action="/devices/manage/apply" class="ms-actions">
+      {% include "_form_tokens.html" %}
+      <input type="hidden" name="action" value="{{ action }}">
+      {% for mid in ids %}<input type="hidden" name="pick_{{ mid }}" value="1">{% endfor %}
+      <input type="hidden" name="{{ 'target' if plan.target else 'name' }}" value="{{ value }}">
+      <input type="hidden" name="revision" value="{{ plan.revision }}">
+      <input type="hidden" name="proof" value="{{ proof }}">
+      <button type="submit" class="ms-button ms-button--primary">Confirm changes</button>
+      <a class="ms-button ms-button--quiet" href="{{ back }}">Cancel</a>
+    </form>
+  </div>
+</section>
+{% endblock %}

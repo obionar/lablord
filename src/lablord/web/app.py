@@ -1,8 +1,10 @@
 from contextlib import closing, contextmanager, nullcontext
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlparse
 from socketserver import ThreadingMixIn
+from secrets import token_bytes
 from uuid import uuid4
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 
@@ -10,7 +12,7 @@ import bottle
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .. import core, db, history, inventory, money, photos
-from . import inventory as inv
+from . import inventory as inv, management
 from .devices import catalogue_page, model_page
 from .common import NotFound, Result, _capped, _int_or_none, _notice
 from .customers import (act_customer_create, act_customer_delete, act_customer_save,
@@ -225,7 +227,10 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
             bottle.abort(400, "Invalid history cursor")
         with db.transaction(c, immediate=False):
             try:
-                data = history.timeline(c, kind, rid, before=before)
+                if kind == "devices" and rid == 0:
+                    data = history.page(c, kind, rid, before=before)
+                else:
+                    data = history.timeline(c, kind, rid, before=before)
             except ValueError as exc:
                 raise NotFound("No such record") from exc
             original = core.get_ticket(c, rid)["import_history"] if kind == "tickets" and not before else None
@@ -245,6 +250,15 @@ def create_app(data_dir, shop_name="LabLord", *, demo=False):
     route("/tickets/", lambda c, r: tickets_from_query(c, r, query(), live_search("tickets")))
     route("/devices/", lambda c, r: catalogue_page(c, r, query(), live_search("devices")))
     route("/devices/<mid:int>", model_page)
+    route("/devices/manage", lambda c, r: management.page(c, r, query()))
+    review_key = token_bytes(32)
+
+    def manage(c, render, form, htmx, *, confirm):
+        return management.submit(c, render, form, htmx, confirm=confirm,
+                                 secret=review_key, store=bottle.request.environ["lablord.store"])
+
+    route("/devices/manage/preview", partial(manage, confirm=False), post=True)
+    route("/devices/manage/apply", partial(manage, confirm=True), post=True)
     route("/tickets/new", lambda c, r: page_ticket_new(c, r, _int_or_none(query().get("customer")),
                                                       _int_or_none(query().get("device"))))
     route("/tickets/<tid:int>", ticket)

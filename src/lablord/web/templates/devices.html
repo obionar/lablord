@@ -2,7 +2,7 @@
 {% block title %}Devices — {{ shop_name }}{% endblock %}
 {% block content %}
 <section class="ms-panel" aria-labelledby="devices-title">
-<div class="ms-panel__header"><h1 id="devices-title">Devices</h1><a class="ms-underline" href="/tickets/new">New repair</a></div>
+<div class="ms-panel__header"><h1 id="devices-title">Devices</h1><div class="ms-cluster"><a class="ms-underline" href="/devices/manage">Manage Devices</a><a class="ms-underline" href="/tickets/new">New repair</a></div></div>
 <div class="ms-panel__body">
 <form method="get" action="/devices/" role="search" class="device-filters" data-branches='{{ choices|tojson }}'
       hx-sync="closest form:replace" hx-push-url="true" hx-target="#devices-results" hx-select="#devices-results > *" hx-include="closest form">

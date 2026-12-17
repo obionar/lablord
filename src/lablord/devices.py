@@ -14,6 +14,30 @@ def key(value):
     return unicodedata.normalize("NFC", clean(value)).casefold()
 
 
+def validate_catalogue(con, *, has_archive=True):
+    """Every stored path must resolve back to itself, even without any repairs."""
+    for table in ("device_types", "device_brands"):
+        for pid, name, stored in con.execute(f"SELECT id, name, name_key FROM {table}"):
+            if not isinstance(name, str) or not stored or key(name) != stored:
+                raise ValueError(f"device label in {table} at id {pid}")
+    if con.execute("PRAGMA foreign_key_check(device_models)").fetchone():
+        raise ValueError("device model parent")
+    for mid, type_id, brand_id, model, stored in con.execute(
+            "SELECT id, type_id, brand_id, model, model_key FROM device_models"):
+        if (not isinstance(model, str) or key(model) != stored
+                or (type_id is None and brand_id is None and not stored)):
+            raise ValueError(f"device path for model {mid}")
+    if has_archive:
+        invalid = con.execute("""
+            SELECT id FROM device_models m
+            WHERE typeof(archived) != 'integer' OR archived NOT IN (0,1)
+               OR (archived=1 AND EXISTS (SELECT 1 FROM ticket_devices WHERE model_id=m.id))
+            LIMIT 1
+        """).fetchone()
+        if invalid:
+            raise ValueError(f"archive state for device model {invalid[0]}")
+
+
 def _named(con, table, value):
     if not value:
         return None
@@ -32,13 +56,16 @@ def resolve(con, device_type, brand, model):
     type_id = _named(con, "device_types", device_type)
     brand_id = _named(con, "device_brands", brand)
     row = con.execute(
-        "SELECT id FROM device_models WHERE ifnull(type_id,0)=? AND ifnull(brand_id,0)=? AND model_key=?",
+        "SELECT id, archived FROM device_models WHERE ifnull(type_id,0)=? AND ifnull(brand_id,0)=? AND model_key=?",
         (type_id or 0, brand_id or 0, key(model)),
     ).fetchone()
     if row:
+        if row[1]:
+            from .core import RuleError
+            raise RuleError("This model is archived. Restore it in Manage Devices first.")
         return row[0]
     return con.execute(
-        "INSERT INTO device_models(type_id, brand_id, model, model_key) VALUES (?,?,?,?)",
+        "INSERT INTO device_models(type_id, brand_id, model, model_key, archived) VALUES (?,?,?,?,0)",
         (type_id, brand_id, model, key(model)),
     ).lastrowid
 
@@ -58,18 +85,21 @@ def backfill(con):
         link(con, row[0], row[1:])
 
 
-_PATHS = """
-    SELECT m.id, coalesce(t.name,'') AS device_type, coalesce(b.name,'') AS brand, m.model,
-           (SELECT count(*) FROM ticket_devices td WHERE td.model_id=m.id) AS tickets
-    FROM device_models m
-    LEFT JOIN device_types t ON t.id=m.type_id
-    LEFT JOIN device_brands b ON b.id=m.brand_id
-"""
+def _paths_sql(include_archived):
+    extra = ", m.archived" if include_archived else ""
+    where = "1=1" if include_archived else "m.archived=0"
+    return f"""
+        SELECT m.id, coalesce(t.name,'') AS device_type, coalesce(b.name,'') AS brand, m.model,
+               (SELECT count(*) FROM ticket_devices td WHERE td.model_id=m.id) AS tickets{extra}
+        FROM device_models m
+        LEFT JOIN device_types t ON t.id=m.type_id
+        LEFT JOIN device_brands b ON b.id=m.brand_id
+        WHERE {where}"""
 
 
-def catalogue(con, search="", device_type="", brand=""):
+def catalogue(con, search="", device_type="", brand="", *, include_archived=False):
     from .db import fold
-    sql = _PATHS + " WHERE 1=1"
+    sql = _paths_sql(include_archived)
     values = []
     if device_type:
         sql += " AND t.name_key=?"
@@ -90,8 +120,8 @@ def catalogue(con, search="", device_type="", brand=""):
     return results
 
 
-def get_model(con, mid):
-    row = con.execute(_PATHS + " WHERE m.id=?", (mid,)).fetchone()
+def get_model(con, mid, *, include_archived=False):
+    row = con.execute(_paths_sql(include_archived) + " AND m.id=?", (mid,)).fetchone()
     return dict(row) if row else None
 
 

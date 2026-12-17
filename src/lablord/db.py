@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from . import devices, history
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 FILENAME = "lablord.db"
 BACKUP_MANIFEST = "manifest.json"
 
@@ -170,6 +170,11 @@ CREATE TABLE ticket_devices (
 );
 CREATE INDEX tickets_by_model ON ticket_devices(model_id);
 PRAGMA user_version=8;
+"""
+
+MIGRATE_8_TO_9 = """
+ALTER TABLE device_models ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0,1));
+PRAGMA user_version=9;
 """
 
 MIGRATE_1_TO_2 = f"""
@@ -372,7 +377,7 @@ def connect(data_dir, *, create=True, source="app"):
                 _run_script(con, MIGRATE_2_TO_3)
             elif version == 2:
                 _run_script(con, MIGRATE_2_TO_3)
-            elif version not in (3, 4, 5, 6, 7, SCHEMA_VERSION):
+            elif version not in (3, 4, 5, 6, 7, 8, SCHEMA_VERSION):
                 raise RuntimeError(f"unsupported schema version {version}")
             if version in (1, 2, 3):
                 _migrate_ids(con)
@@ -387,7 +392,10 @@ def connect(data_dir, *, create=True, source="app"):
                 _run_script(con, MIGRATE_6_TO_7)
             if version < 8:
                 _run_script(con, MIGRATE_7_TO_8)
-                devices.backfill(con)
+            if version < 9:
+                _run_script(con, MIGRATE_8_TO_9)
+                if version < 8:
+                    devices.backfill(con)
                 if con.execute("PRAGMA foreign_key_check").fetchone():
                     raise RuntimeError("foreign key check failed after device migration")
             con.commit()

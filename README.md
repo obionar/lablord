@@ -6,7 +6,11 @@ Single shop, single user. Python + SQLite, CLI-first, with a server-rendered web
 
 ## Status
 
-LabLord v0.1: one app merging the repair manager and the parts inventory — one CLI, one web app, one database, with parts consumed directly by repair tickets. Loopback-only, single user, no telemetry. Provision the local operator before starting the updated web service.
+**LabLord v0.2** adds a shared device catalogue, bulk editing with preview and confirmation, and private change history. Repairs and parts inventory share one database across the CLI and web app.
+
+**Upgrading:** Stop older writers and back up the shop before the first launch or CLI read. Opening the shop upgrades it to schema v9. To roll back, use the previous version with its pre-upgrade copy, not the upgraded database.
+
+Loopback-only, single user, no telemetry. Provision the local operator before starting the updated web service.
 
 ## Quickstart
 
@@ -100,6 +104,17 @@ At intake or when editing a repair, open any dropdown to browse or type to narro
 
 A model is a type/brand/model combination, not a physical unit. Case and repeated spaces do not create duplicate paths. Incomplete paths remain distinct. The catalogue keeps previously used entries even when their last repair is moved or deleted. Changing a ticket does not rename a shared model. Serials remain on the individual repair and are never used to merge customers or visits.
 
+### Manage Devices
+
+Use **Devices → Manage Devices** for catalogue-wide changes. For a single model, **Manage this model** on its page preselects it. To change only one visit, edit that repair instead.
+
+- **Move to category:** select one or several models, then choose or type a category. Filtering does not clear checked rows. Brands and model names stay intact.
+- **Rename category / brand:** select one model to identify the shared label. This affects every model using it, including archived entries. A rename cannot combine two existing categories or brands. Use **Move to category** to group models under an existing category. **Rename model** changes just the selected catalogue entry and its repairs.
+- **Merge duplicates:** select the duplicates and choose a different active model to keep. Their repairs take the destination path, including any blank fields. Duplicate labels are archived, not deleted. Customers, serials, charges, statuses and individual repair visits stay separate. Ordinary moves and renames refuse duplicate paths.
+- **Archive unused:** hide entries with zero repairs from suggestions, Devices and CLI lookups. To use that exact path again choose **Archived → Restore**. Restoring a label does not reverse a merge.
+
+**Preview changes** lists the before/after paths and affected repair numbers. Check them before **Confirm changes**. The server rechecks the proposal under a write lock and saves the batch together or not at all. If the selection, destination or repairs changed, preview again. See **Catalogue history** for timestamped operations, including changes to unused labels, and **History** on each changed repair for its actual field differences. Keep private information out of catalogue labels; unlike repair notes, they are reusable and their history remains after a ticket is deleted.
+
 ## State rules (enforced in the core, shared by every interface)
 
 Repairs:
@@ -135,7 +150,7 @@ Definitions: pending repairs = open tickets; pending payments = picked-up + unpa
 
 ## Data model
 
-One SQLite file (`lablord.db`) per data dir, twelve tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket), `ticket_photos` (metadata and storage keys), `record_history` (field changes), `device_types`, `device_brands`, `device_models` and `ticket_devices` (one optional model link per repair). The v8 upgrade indexes existing device text without rewriting tickets or inferring units. Schema version tracked via `PRAGMA user_version` (v8; stop older writers and back up before first use, including CLI reads, because opening an older store migrates it automatically); foreign keys enforced per connection.
+One SQLite file (`lablord.db`) per data dir, twelve tables: `customers`, `tickets` (device fields, reported issue, repair report, status, picked_up/paid/repaired, parts_cents/repair_cents, nullable customer_id), `locations`, `categories`, `components` (name, value, package, notes, datasheet_url, quantity, nullable category/location), `ticket_parts` (ticket_id, component_id, quantity; one line per part per ticket), `ticket_photos` (metadata and storage keys), `record_history` (field changes), `device_types`, `device_brands`, `device_models` and `ticket_devices` (one optional model link per repair). The v8 upgrade indexes existing device text without rewriting tickets or inferring units. The v9 upgrade adds an archive flag; all existing models start active and repair data is unchanged. Schema version tracked via `PRAGMA user_version` (v9; stop older writers and back up before first use, including CLI reads, because opening an older store migrates it automatically); foreign keys enforced per connection.
 
 The v4 migration prevents IDs from being reused going forward. It cannot recover IDs already deleted before migration, so close old tabs and discard old record links before upgrading.
 
@@ -269,7 +284,7 @@ PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$PWD/src" .venv/bin/python -m unittest dis
 .venv/bin/python tests/workflow_smoke.py
 ```
 
-Tests use fresh temp databases, never the shop directory. The workflow smoke test starts a scratch web server and verifies writes made through the CLI. `tests/browser_check.py` is optional and needs `sh bin/setup-venv --dev` plus a Chromium/Chrome executable (`CHROME=...` or on `PATH`); run it with `.venv/bin/python tests/browser_check.py`. Run `PYTHONPATH=src .venv/bin/python tests/browser_restore.py` for an isolated same-origin restart and restore test. See `AGENTS.md` for constraints and `skills/lablord/SKILL.md` for the agent operating guide.
+Tests use fresh temp databases, never the shop directory. The workflow smoke test starts a scratch web server and verifies writes made through the CLI. `tests/browser_check.py` is optional and needs `sh bin/setup-venv --dev` plus a Chromium/Chrome executable (`CHROME=...` or on `PATH`); run it with `.venv/bin/python tests/browser_check.py`. Run `PYTHONPATH=src .venv/bin/python tests/browser_restore.py` for an isolated same-origin restart and restore test. Run `PYTHONPATH=src .venv/bin/python tests/browser_manage_devices.py` for isolated touch, bulk, merge, restore and no-JavaScript catalogue checks. See `AGENTS.md` for constraints and `skills/lablord/SKILL.md` for the agent operating guide.
 
 ## RepairFlow conversion (offline)
 

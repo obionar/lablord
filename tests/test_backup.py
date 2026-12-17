@@ -59,7 +59,7 @@ class ArchiveProtection(Scratch):
 
 
 def historical_schema(version):
-    migrations = (db.MIGRATE_4_TO_5, db.MIGRATE_5_TO_6, db.MIGRATE_6_TO_7, db.MIGRATE_7_TO_8)
+    migrations = (db.MIGRATE_4_TO_5, db.MIGRATE_5_TO_6, db.MIGRATE_6_TO_7, db.MIGRATE_7_TO_8, db.MIGRATE_8_TO_9)
     return db.SCHEMA + "".join(migrations[:version - 4])
 
 
@@ -69,7 +69,7 @@ class SchemaChecks(Scratch):
 
         stream = io.BytesIO()
         Image.new("RGB", (40, 20), "blue").save(stream, "PNG")
-        for version in (5, 6, 7, 8):
+        for version in (5, 6, 7, 8, 9):
             with self.subTest(version=version):
                 store = self.root / str(version)
                 store.mkdir()
@@ -83,9 +83,14 @@ class SchemaChecks(Scratch):
                         INSERT INTO components(name, quantity) VALUES ('Jack', 4);
                         INSERT INTO ticket_parts VALUES (1, 1, 2);
                     """)
-                    if version == 8:
-                        devices.backfill(con)
-                        con.commit()
+                    if version >= 8:
+                        con.executescript("""
+                            INSERT INTO device_models(id, model, model_key) VALUES (10, 'Amp', 'amp');
+                            INSERT INTO ticket_devices VALUES (1, 10);
+                        """)
+                    if version >= 9:
+                        con.executescript("INSERT INTO device_models(model, model_key, archived) "
+                                          "VALUES ('Retired', 'retired', 1)")
                     stream.seek(0)
                     photo = photos.add_photo(con, 1, stream, "intake", "Αρχική εικόνα")
                 before = contents(store)
@@ -111,8 +116,12 @@ class SchemaChecks(Scratch):
                     self.assertEqual(core.get_customer(con, 1)["name"], "Δοκιμή")
                     self.assertEqual(core.get_ticket(con, 1)["serial"], "001")
                     self.assertEqual(core.list_ticket_parts(con, 1)[0]["quantity"], 2)
-                    self.assertEqual(con.execute("SELECT model FROM ticket_devices td JOIN device_models m "
-                                                 "ON m.id=td.model_id WHERE ticket_id=1").fetchone()[0], "Amp")
+                    linked = con.execute("SELECT m.id, model, archived FROM ticket_devices td JOIN device_models m "
+                                         "ON m.id=td.model_id WHERE ticket_id=1").fetchone()
+                    self.assertEqual(tuple(linked), (10 if version >= 8 else 1, "Amp", 0))
+                    if version >= 9:
+                        self.assertEqual(con.execute("SELECT model FROM device_models WHERE archived=1").fetchone()[0],
+                                         "Retired")
                     restored = photos.get_photo(con, 1, photo["id"])
                     self.assertEqual(restored["caption"], "Αρχική εικόνα")
                     self.assertEqual(photos.path_for(con, restored).read_bytes(), stream.getvalue())
@@ -155,6 +164,25 @@ class SchemaChecks(Scratch):
                 "INSERT INTO ticket_devices VALUES (1, 1)"),
             (8, "INSERT INTO tickets(serial) VALUES (CAST(x'80' AS TEXT))"),
             (8, "PRAGMA user_version=9"),
+            (8, "ALTER TABLE device_models ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"),
+            # A damaged schema can lack the CHECK: even unused models must have valid flags.
+            (8, "ALTER TABLE device_models ADD COLUMN archived INTEGER NOT NULL DEFAULT 0; "
+                "PRAGMA user_version=9; INSERT INTO device_models(model, model_key, archived) VALUES ('Amp','amp',2)"),
+            (9, "INSERT INTO tickets(model) VALUES ('Amp'); "
+                "INSERT INTO device_models(model, model_key, archived) VALUES ('Amp', 'amp', 1); "
+                "INSERT INTO ticket_devices VALUES (1, 1)"),
+            (9, "PRAGMA user_version=10"),
+            *((version, damage) for version in (8, 9) for damage in (
+                "INSERT INTO device_models(model, model_key) VALUES ('  ', '')",
+                "INSERT INTO device_models(model, model_key) VALUES ('Amp', 'wrong')",
+                "INSERT INTO device_types(name, name_key) VALUES ('Stage', 'wrong')",
+                "INSERT INTO device_brands(name, name_key) VALUES ('   ', '')",
+                "INSERT INTO device_brands(name, name_key) VALUES ('Brand', 'wrong'); "
+                "INSERT INTO device_models(brand_id, model, model_key) VALUES (1, '', '')",
+            )),
+            *((8, f"ALTER TABLE device_models ADD COLUMN archived {definition}; PRAGMA user_version=9")
+              for definition in ("INTEGER NOT NULL DEFAULT 1 CHECK (archived IN (0,1))",
+                                 "INTEGER NOT NULL", "TEXT NOT NULL DEFAULT 0", "INTEGER DEFAULT 0")),
         )
         for index, (version, damage) in enumerate(cases):
             store = self.root / str(index)

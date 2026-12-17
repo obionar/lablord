@@ -140,7 +140,8 @@ class BenchPage(WebCase):
         for selectors in re.findall(r"([^{}]+)\{\s*display:\s*none\b", print_css):
             if ":has(" not in selectors:  # Older browsers discard the entire selector list.
                 hidden.update(s.strip() for s in selectors.split(","))
-        for selector in (".repair-ticket .repair-screen", "#ticket-update", "#session-warning", "#photos", "#photo-view", ".record-history"):
+        for selector in (".repair-ticket .repair-screen", "#ticket-update", "#session-warning", "#photos", "#photo-view",
+                         ".record-history", ".catalogue-editor"):
             self.assertIn(selector, hidden)
 
     def test_private_notes_are_searchable_but_not_printed(self):
